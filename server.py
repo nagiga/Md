@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ocg_bridge import OCGCoreRuntime, parse_ydk
 from solver import SearchConfig, search_all_routes
 
+APP_VERSION = "v2.5-20261224"
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME = OCGCoreRuntime(str(BASE_DIR))
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -61,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self._send_html(BASE_DIR / "index.html" if (BASE_DIR / "index.html").exists() else BASE_DIR / "web" / "index.html")
         if u.path == "/api/status":
-            return self._send_json(200, RUNTIME.status())
+            st = RUNTIME.status(); st["version"] = APP_VERSION; return self._send_json(200, st)
         if u.path == "/api/cards":
             qs = parse_qs(u.query)
             q = qs.get("q", [""])[0]

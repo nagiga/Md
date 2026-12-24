@@ -172,17 +172,19 @@ class _PackageState:
 
 
 def _action_priority_bonus(label: str) -> float:
-    """Steers Best-First search to dive into real combos (Extra summons & effects) instead of passive sets."""
+    """Steers Best-First search to dive DEEP down active combo lines (resolve triggers/effects/materials immediately) before widening."""
     if not label:
         return 0.0
-    if label.startswith(("確認素材完成召喚", "特殊召喚", "同步/儀式素材", "選取素材")):
-        return -6.0
-    if label.startswith(("連鎖發動", "發動效果")):
-        return -4.5
-    if label.startswith(("通常召喚", "選擇：", "是（")):
-        return -2.0
+    if label.startswith(("是（", "連鎖發動", "發動效果")):
+        return -24.0
+    if label.startswith(("確認素材完成召喚", "選擇：", "選取素材", "同步/儀式素材")):
+        return -22.0
+    if label.startswith("特殊召喚"):
+        return -12.0
+    if label.startswith("通常召喚"):
+        return -8.0
     if label.startswith(("裡側守備蓋放", "變更表示形式", "否（", "不連鎖", "取消")):
-        return +8.0
+        return +32.0
     return 0.0
 
 
@@ -287,18 +289,23 @@ def _run_package_slice(
         try:
             dec = sess.step_until_decision()
             replay_ok = True
-            for act in action_log:
+            full_rich_labels: List[Dict[str, Any]] = list(getattr(sess, "auto_steps", []) or [])
+            for idx_act, act in enumerate(action_log):
                 if dec is None:
                     replay_ok = False
                     break
+                if idx_act < len(labels_log):
+                    lbl_item = labels_log[idx_act]
+                    full_rich_labels.append(lbl_item if isinstance(lbl_item, dict) else {"label": str(lbl_item), "code": 0, "codes": []})
                 sess.send_response(act)
                 dec = sess.step_until_decision()
+                full_rich_labels.extend(getattr(sess, "auto_steps", []) or [])
 
             if not replay_ok:
                 continue
 
             snap = sess.snapshot()
-            step_texts = [s["label"] if isinstance(s, dict) else s for s in labels_log]
+            step_texts = [s["label"] if isinstance(s, dict) else s for s in (full_rich_labels or labels_log)]
 
             if max_board_mode:
                 bscore, blabel = endboard_score(snap, runtime.card_db)
@@ -316,7 +323,7 @@ def _run_package_slice(
                         "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                         "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
                         "steps": step_texts,
-                        "steps_rich": labels_log,
+                        "steps_rich": full_rich_labels or labels_log,
                         "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in st.hand_codes],
                         "final_field": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["field"]],
                         "final_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["hand"]],
@@ -351,7 +358,7 @@ def _run_package_slice(
                             "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                             "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
                             "steps": step_texts,
-                            "steps_rich": labels_log,
+                            "steps_rich": full_rich_labels or labels_log,
                             "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in st.hand_codes],
                             "final_field": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["field"]],
                             "final_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["hand"]],
@@ -384,7 +391,7 @@ def _run_package_slice(
 
             opts = dec.options
             if max_board_mode and len(opts) > 1:
-                active_opts = [o for o in opts if not o["label"].startswith(("裡側守備蓋放", "變更表示形式"))]
+                active_opts = [o for o in opts if not o["label"].startswith(("裡側守備蓋放", "變更表示形式", "取消選取", "取消選擇"))]
                 if active_opts:
                     opts = active_opts
             for opt in opts:
@@ -398,13 +405,18 @@ def _run_package_slice(
                 }]
                 act_bonus = _action_priority_bonus(opt["label"])
                 if max_board_mode:
-                    # Reward combo momentum (graveyard resources + Extra Deck climbs) so extenders explore deeply instead of stopping at 1st Link-2
-                    gy_momentum = min(len(snap.get("grave", [])), 12) * 2.2
+                    # Deep combo-diving priority: strongly reward chaining deeper into Extra Deck climbs & revivals
+                    gy_momentum = min(len(snap.get("grave", [])), 12) * 2.5
+                    extra_on_field = sum(
+                        1 for c in snap.get("field", [])
+                        if (cm := runtime.card_db.get(c)) and cm.is_extra
+                    ) * 16.0
                     extra_momentum = sum(
                         1 for s in next_labels
                         if isinstance(s, dict) and s.get("code") and (cm := runtime.card_db.get(s["code"])) and cm.is_extra
-                    ) * 4.5
-                    prio = -(matched_metric * 0.75 + gy_momentum + extra_momentum) + act_bonus + len(next_log) * 0.1
+                    ) * 7.5
+                    depth_momentum = min(len(next_log), 35) * 2.4
+                    prio = -(matched_metric * 1.0 + extra_on_field + gy_momentum + extra_momentum + depth_momentum) + act_bonus
                 else:
                     prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
@@ -539,7 +551,7 @@ def search_all_routes(
         round_num += 1
         # Progressive round-robin slice so ALL 7 axes produce results quickly in Round 1, then deepen!
         if len(states) > 1:
-            base_slice = 160 if round_num == 1 else (350 if round_num == 2 else 800)
+            base_slice = 120 if round_num == 1 else (300 if round_num == 2 else 800)
         else:
             base_slice = 15000 if (max_board_mode and cfg.max_nodes == 0) else 0
         for idx, st in enumerate(states, 1):

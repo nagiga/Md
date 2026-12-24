@@ -337,10 +337,15 @@ def decode_select_card(buf: bytes, card_db: CardDB, is_tribute: bool = False) ->
 
     from itertools import combinations
     options: List[Dict[str, Any]] = []
-    # Cap combinations on large pools to keep branching bounded
-    pick_indices = list(range(min(len(cards), 12)))
+    seen_code_combos = set()
+    # Cap combinations on large pools to keep branching bounded, and dedup identical card copies (2-of/3-of in Deck)
+    pick_indices = list(range(min(len(cards), 16)))
     for k in range(min_c, min(max_c, min_c + 1) + 1):
         for comb in combinations(pick_indices, k):
+            codes_key = tuple(sorted(cards[i]["code"] for i in comb))
+            if codes_key in seen_code_combos:
+                continue
+            seen_code_combos.add(codes_key)
             payload = bytes([len(comb)]) + bytes(comb)
             picked_names = "、".join(cards[i]["name"] for i in comb)
             options.append({
@@ -349,7 +354,7 @@ def decode_select_card(buf: bytes, card_db: CardDB, is_tribute: bool = False) ->
                 "resp_type": "bytes",
                 "resp": payload,
             })
-            if len(options) >= 24:
+            if len(options) >= 16:
                 break
     if cancelable:
         options.append({"label": "取消選擇", "resp_type": "int", "resp": -1})
@@ -466,16 +471,21 @@ def decode_select_unselect_card(buf: bytes, card_db: CardDB) -> DecisionPoint:
 
     options: List[Dict[str, Any]] = []
     if finishable:
-        options.append({"label": "確認素材完成召喚", "resp_type": "int", "resp": -1})
-    for c in select_cards[:12]:
-        options.append({
-            "label": f"選取素材：{c['name']}",
-            "code": c["code"],
-            "resp_type": "bytes",
-            "resp": bytes([1, c["idx"]]),
-        })
+        options.append({"label": "確認素材完成召喚", "resp_type": "int", "resp": -1, "_finishable": True})
+    else:
+        seen_mat_codes = set()
+        for c in select_cards[:12]:
+            if c["code"] in seen_mat_codes:
+                continue
+            seen_mat_codes.add(c["code"])
+            options.append({
+                "label": f"選取素材：{c['name']}",
+                "code": c["code"],
+                "resp_type": "bytes",
+                "resp": bytes([1, c["idx"]]),
+            })
     if cancelable and not finishable:
-        options.append({"label": "取消選取", "resp_type": "int", "resp": -1})
+        options.append({"label": "取消選取", "resp_type": "int", "resp": -1, "_cancel": True})
     if not options:
         options.append({"label": "確認", "resp_type": "int", "resp": -1})
     return DecisionPoint(msg_type=MSG_SELECT_UNSELECT_CARD, player=player, options=options, raw=buf)
@@ -870,6 +880,7 @@ class DuelSession:
         # Master Rule 5 (revision 5 << 16)
         self.lib.start_duel(self.ptr, (5 << 16))
         self.closed = False
+        self.auto_steps: List[Dict[str, Any]] = []
 
     def close(self) -> None:
         if not self.closed and self.ptr:
@@ -908,6 +919,7 @@ class DuelSession:
         }
 
     def step_until_decision(self) -> Optional[DecisionPoint]:
+        self.auto_steps = []
         buf = ctypes.create_string_buffer(65536)
         for _ in range(256):
             res = self.lib.process(self.ptr)
@@ -928,13 +940,56 @@ class DuelSession:
                     last_decision = decode_idle_cmd(payload, self.rt.card_db)
                     break
                 if mtype in (MSG_SELECT_CARD, MSG_SELECT_TRIBUTE):
-                    last_decision = decode_select_card(payload, self.rt.card_db, is_tribute=(mtype == MSG_SELECT_TRIBUTE))
+                    dec_sc = decode_select_card(payload, self.rt.card_db, is_tribute=(mtype == MSG_SELECT_TRIBUTE))
+                    non_cancel = [o for o in dec_sc.options if o.get("resp") != -1]
+                    if dec_sc.player == 0 and len(non_cancel) == 1:
+                        opt0 = non_cancel[0]
+                        self.auto_steps.append({
+                            "label": opt0["label"],
+                            "code": int((opt0.get("codes") or [0])[0] or 0),
+                            "codes": list(opt0.get("codes") or []),
+                        })
+                        self.send_response(opt0)
+                        auto_handled = True
+                        last_decision = None
+                        pos = mlen
+                        break
+                    last_decision = dec_sc
                     break
                 if mtype == MSG_SELECT_UNSELECT_CARD:
-                    last_decision = decode_select_unselect_card(payload, self.rt.card_db)
+                    dec_u = decode_select_unselect_card(payload, self.rt.card_db)
+                    non_cancel = [o for o in dec_u.options if not o.get("_cancel")]
+                    if dec_u.player == 0 and len(non_cancel) == 1:
+                        opt0 = non_cancel[0]
+                        if not opt0.get("_finishable"):
+                            self.auto_steps.append({
+                                "label": opt0["label"],
+                                "code": int(opt0.get("code") or 0),
+                                "codes": [int(opt0["code"])] if opt0.get("code") else [],
+                            })
+                        self.send_response(opt0)
+                        auto_handled = True
+                        last_decision = None
+                        pos = mlen
+                        break
+                    last_decision = dec_u
                     break
                 if mtype == MSG_SELECT_SUM:
-                    last_decision = decode_select_sum(payload, self.rt.card_db)
+                    dec_s = decode_select_sum(payload, self.rt.card_db)
+                    non_cancel = [o for o in dec_s.options if o.get("resp") != -1]
+                    if dec_s.player == 0 and len(non_cancel) == 1:
+                        opt0 = non_cancel[0]
+                        self.auto_steps.append({
+                            "label": opt0["label"],
+                            "code": int((opt0.get("codes") or [0])[0] or 0),
+                            "codes": list(opt0.get("codes") or []),
+                        })
+                        self.send_response(opt0)
+                        auto_handled = True
+                        last_decision = None
+                        pos = mlen
+                        break
+                    last_decision = dec_s
                     break
                 if mtype == MSG_SELECT_CHAIN:
                     dec_c = decode_select_chain(payload, self.rt.card_db)
