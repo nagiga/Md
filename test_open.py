@@ -36,6 +36,7 @@ class Chain:
 
     def send_response(self, act):
         assert act['resp'] in self.available
+        self.hand.clear()  # Spring is expended to start the chain.
         self.field.append(act['resp'])
 
     def snapshot(self):
