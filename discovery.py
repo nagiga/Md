@@ -98,13 +98,13 @@ class EffectGraphIndex:
 
 
 # Curated MD-legal bridge seeds (always classified by card_db.is_extra & checked against MDBanlist!)
-MD_FIENDSMITH_MAIN = [60764609, 98567237, 28803166]  # 刻魔鍛冶師, 刻魔的詠聖, 紅淚之魔 落淚之日
+MD_FIENDSMITH_MAIN = [60764609, 98567237, 28803166, 97651498]  # 刻魔鍛冶師, 刻魔的詠聖, 紅淚之魔 落淚之日, 魔轟神路里
 MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168, 82135803]  # 閉鎖天之月, 鎮魂棺, 大聖棺, 落淚之日(融合), 震怒之日(融合)
 MD_GRAVE_ROLLBACK_MAIN = [6351147, 81439173, 35726888, 83764718]
 MD_SKY_GOD_MAIN = [59094601]
-MD_SPRIGHT_MAIN = [13533678, 76145142, 76145933]  # 衛星閃靈·噴流靈, 藍靈, 紅靈 (auto-checked against db/banlist)
+MD_SPRIGHT_MAIN = [76145933, 13533678, 75922381, 2311090, 15443125]  # 衛星閃靈·藍靈, 噴流靈, 紅靈, 胡蘿蔔靈, 起動
 MD_LINK1_BRIDGES = [60303245, 34755994, 41999284, 94259633]  # 獨角兔, 聖魔之少女阿耳忒彌斯, 連接栗子球, 納祭之魔阿尼瑪
-MD_RANK2_LINK_EXTRA = [54498517, 66011101, 65741786, 29301450, 24269961, 86066372, 98127546]
+MD_RANK2_LINK_EXTRA = [54498517, 27381364, 72329844, 65741786, 29301450, 24269961, 86066372, 98127546]
 MD_SELENE_MAIN = [72270339, 983995, 75014062, 14824019]  # 黑魔女, 召喚僧, 魔導書庫, 魔導書士
 MD_SELENE_EXTRA = [34755994, 45819647, 86066372, 9839945, 73309655, 65741786, 29301450]  # 阿耳忒彌斯, 神聖魔皇后塞勒涅, 訪問碼語者, 靈使Link-2, I:P, S:P
 MD_UNCHAINED_MAIN = [67680512, 29477860, 8728498]  # 破械神 沙巴拉, 雙極, 唱導
@@ -217,12 +217,9 @@ def generate_graph_packages(
         for src in (m.name, m.name_en, m.name_ja, m.desc):
             if not src:
                 continue
-            for qm in re.findall(r'["「『]([^"「『」』]{2,20})["」』]', src):
+            for qm in re.findall(r'["「『]([^"「『」』]{3,20})["」』]', src):
                 quoted_terms.add(qm.lower())
-            # Also capture distinctive token after space/separator in starter name (e.g. "Ki-sikil", "姬絲基勒")
-            for tok in re.split(r"[\s☆★・·\-]+", src if src != m.desc else ""):
-                if len(tok) >= 3:
-                    quoted_terms.add(tok.lower())
+
 
     # 1. Direct setcode cards ALWAYS come first so core archetype starters/extenders (e.g. Live☆Twin Lil-la) are guaranteed in Deck!
     for sc in setcodes:

@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ocg_bridge import OCGCoreRuntime, parse_ydk
 from solver import SearchConfig, search_all_routes
 
-APP_VERSION = "v2.5-20261224"
+APP_VERSION = "v3.0-20261224"
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME = OCGCoreRuntime(str(BASE_DIR))
 JOBS: Dict[str, Dict[str, Any]] = {}

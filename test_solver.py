@@ -228,10 +228,14 @@ class TestOCGCoreSolver(unittest.TestCase):
         buf += struct.pack("<IBBBB", 73810864, 0, 4, 1, 0)
         buf += bytes([0])  # unselect_cnt=0
         dec = decode_select_unselect_card(bytes(buf), db)
-        self.assertEqual(len(dec.options), 3)
+        self.assertEqual(len(dec.options), 1)
         self.assertEqual(dec.options[0]["resp"], -1)
-        self.assertEqual(dec.options[1]["resp"], bytes([1, 0]))
-        self.assertEqual(dec.options[2]["resp"], bytes([1, 1]))
+        # When finishable=0, it lists distinct material choices
+        payload_nf = struct.pack("<BBBBBB", 0, 0, 0, 1, 1, 2) + buf[6:]
+        dec_nf = decode_select_unselect_card(payload_nf, db)
+        self.assertEqual(len(dec_nf.options), 2)
+        self.assertEqual(dec_nf.options[0]["resp"], bytes([1, 0]))
+        self.assertEqual(dec_nf.options[1]["resp"], bytes([1, 1]))
 
         # MSG_SELECT_SUM: mode=0 (exact), player=0, acc=4, min=2, max=2, must=0, sel=2 (lv2 + lv2)
         sbuf = bytearray([0, 0]) + struct.pack("<I", 4) + bytearray([2, 2, 0, 2])
@@ -258,6 +262,194 @@ class TestOCGCoreSolver(unittest.TestCase):
             self.assertIsNotNone(step)
             pos += step
         self.assertEqual(pos, chain_offset)
+
+
+    def test_auto_resolve_place_not_overwritten(self):
+        import ctypes, struct
+        from ocg_bridge import DuelSession, MSG_SELECT_PLACE, MSG_SELECT_IDLECMD, CardDB
+
+        sent = []
+        class _FakeLib:
+            def __init__(self):
+                self.calls = 0
+                self.msgs = [
+                    bytes([MSG_SELECT_PLACE, 0, 1]) + struct.pack("<I", 0),
+                    bytes([MSG_SELECT_IDLECMD, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+                ]
+            def process(self, ptr):
+                if self.calls < len(self.msgs):
+                    return 0x10000 | len(self.msgs[self.calls])
+                return 0x20000
+            def get_message(self, ptr, buf):
+                m = self.msgs[self.calls]
+                self.calls += 1
+                ctypes.memmove(buf, m, len(m))
+                return len(m)
+            def set_responsei(self, ptr, val):
+                sent.append(("int", val))
+            def set_responseb(self, ptr, buf):
+                sent.append(("bytes", bytes(buf.raw)))
+
+        s = DuelSession.__new__(DuelSession)
+        s.lib = _FakeLib()
+        s.ptr = 1
+        s.rt = type("RT", (), {"card_db": CardDB.__new__(CardDB)})()
+        s.rt.card_db.cards = {}
+        dec = s.step_until_decision()
+        self.assertIsNotNone(dec)
+        self.assertEqual(dec.msg_type, MSG_SELECT_IDLECMD)
+        self.assertEqual(sent, [("bytes", bytes([0, 4, 0]))])
+
+
+    def test_mid_summon_not_deduped_and_counter_decode(self):
+        from ocg_bridge import DecisionPoint, decode_select_counter, MSG_SELECT_UNSELECT_CARD, MSG_SELECT_IDLECMD
+        # 1. Selene removes 3 Spell Counters across 2 cards (2 + 3 available -> picks 2 + 1)
+        payload = struct.pack("<BHHB", 0, 0x01, 3, 2)
+        payload += struct.pack("<IBBBH", 45819647, 0, 4, 5, 2)
+        payload += struct.pack("<IBBBH", 72270339, 0, 4, 0, 3)
+        dec = decode_select_counter(payload)
+        self.assertEqual(dec.options[0]["resp"], struct.pack("<HH", 2, 1))
+
+        # 2. Verify solver does NOT block 6+ Extra Deck MSG_SELECT_UNSELECT_CARD chains on same board
+        db = CardDB([])
+        db.cards[1001] = CardMeta(code=1001, name="StarterA", desc="", ctype=0x21, level=2, attack=500)
+        db.cards[1002] = CardMeta(code=1002, name="StarterB", desc="", ctype=0x21, level=2, attack=500)
+        for idx in range(6):
+            db.cards[2000 + idx] = CardMeta(
+                code=2000 + idx, name=f"LinkBoss{idx}",
+                desc="Quick Effect: destroy 1 card." if idx == 5 else "",
+                ctype=0x4000021, level=2 + (idx // 2), attack=1000 + idx * 400
+            )
+
+        class MultiLinkSession:
+            def __init__(self):
+                self.stage = "idle"
+                self.target = None
+                self.mats = 0
+                self.field = [1001, 1002]
+            def close(self): pass
+            def snapshot(self):
+                return {"field": list(self.field), "mzone": list(self.field), "szone": [], "hand": [], "grave": [], "banish": []}
+            def step_until_decision(self):
+                if self.stage == "idle":
+                    opts = [
+                        {"label": f"特殊召喚 LinkBoss{i}", "code": 2000 + i, "resp_type": "int", "resp": i}
+                        for i in range(6)
+                    ]
+                    return DecisionPoint(MSG_SELECT_IDLECMD, 0, opts)
+                if self.stage == "mat":
+                    if self.mats < 2:
+                        return DecisionPoint(MSG_SELECT_UNSELECT_CARD, 0, [
+                            {"label": f"選取素材：M{self.mats}", "code": 1001 + self.mats, "resp_type": "bytes", "resp": bytes([1, self.mats])}
+                        ])
+                    return DecisionPoint(MSG_SELECT_UNSELECT_CARD, 0, [
+                        {"label": "確認素材完成召喚", "resp_type": "int", "resp": -1}
+                    ])
+                return None
+            def send_response(self, act):
+                if self.stage == "idle":
+                    self.target = 2000 + act["resp"]
+                    self.stage = "mat"
+                    self.mats = 0
+                elif self.stage == "mat":
+                    if act["resp"] == -1:
+                        self.field = [self.target]
+                        self.stage = "done"
+                    else:
+                        self.mats += 1
+
+        class FakeRT:
+            ready = True
+            card_db = db
+            banlist = None
+            def create_session(self, *a, **kw): return MultiLinkSession()
+
+        res = search_all_routes(FakeRT(), SearchConfig(
+            main_deck=[1001, 1002], extra_deck=[2000 + i for i in range(6)],
+            hand_codes=[1001], init_grave=[], goal_codes=[],
+            max_routes=6, max_nodes=200, md_banlist=False, auto_bridge=False
+        ))
+        final_codes = {r["final_field"][0]["code"] for r in res["routes"]}
+        # All 6 Link monsters (including LinkBoss5!) must complete material selection!
+        self.assertIn(2005, final_codes)
+        self.assertEqual(len(final_codes), 6)
+
+
+
+    def test_deep_combo_dives_past_first_link2(self):
+        from ocg_bridge import DecisionPoint, MSG_SELECT_IDLECMD, MSG_SELECT_EFFECTYN
+        db = CardDB([])
+        db.cards[101] = CardMeta(code=101, name="Ki-sikil", desc="", ctype=0x21, level=2, attack=500)
+        db.cards[102] = CardMeta(code=102, name="Lil-la", desc="", ctype=0x21, level=2, attack=500)
+        db.cards[201] = CardMeta(code=201, name="EvilTwin Ki-sikil", desc="Quick Effect: destroy 1 card.", ctype=0x4000021, level=2, attack=1100)
+        db.cards[202] = CardMeta(code=202, name="EvilTwin Lil-la", desc="Quick Effect: destroy 1 card.", ctype=0x4000021, level=2, attack=1100)
+        db.cards[203] = CardMeta(code=203, name="Trouble Sunny", desc="Quick Effect: send to GY, summon 2.", ctype=0x4000021, level=4, attack=3300)
+        # 8 competing 1-Extra dead-end Link-2s (like S:P, I:P, Dharc, etc.)
+        for i in range(8):
+            db.cards[300 + i] = CardMeta(code=300 + i, name=f"DeadEndLink{i}", desc="Quick Effect: banish 1.", ctype=0x4000021, level=2, attack=1600)
+
+        class DeepComboSession:
+            def __init__(self):
+                self.field = [101, 102]
+                self.grave = []
+                self.pending_revive = False
+                self.auto_steps = []
+            def close(self): pass
+            def snapshot(self):
+                return {"field": list(self.field), "mzone": list(self.field), "szone": [], "hand": [], "grave": list(self.grave), "banish": []}
+            def step_until_decision(self):
+                self.auto_steps = []
+                if self.pending_revive:
+                    return DecisionPoint(MSG_SELECT_EFFECTYN, 0, [
+                        {"label": "是（發動 EvilTwin Ki-sikil）", "resp_type": "int", "resp": 1},
+                        {"label": "否（跳過 EvilTwin Ki-sikil）", "resp_type": "int", "resp": 0},
+                    ])
+                opts = []
+                if self.field == [101, 102]:
+                    for i in range(8):
+                        opts.append({"label": f"特殊召喚 DeadEndLink{i}", "code": 300 + i, "resp_type": "int", "resp": 300 + i})
+                    opts.append({"label": "特殊召喚 EvilTwin Ki-sikil", "code": 201, "resp_type": "int", "resp": 201})
+                elif 201 in self.field and 102 in self.field:
+                    opts.append({"label": "特殊召喚 EvilTwin Lil-la", "code": 202, "resp_type": "int", "resp": 202})
+                elif 201 in self.field and 202 in self.field:
+                    opts.append({"label": "特殊召喚 Trouble Sunny", "code": 203, "resp_type": "int", "resp": 203})
+                return DecisionPoint(MSG_SELECT_IDLECMD, 0, opts) if opts else None
+            def send_response(self, act):
+                if self.pending_revive:
+                    self.pending_revive = False
+                    if act["resp"] == 1:
+                        self.field.append(102)
+                        self.grave.remove(102)
+                elif act["resp"] == 201:
+                    self.field = [201]
+                    self.grave = [101, 102]
+                    self.pending_revive = True
+                elif act["resp"] == 202:
+                    self.field = [201, 202]
+                    self.grave = [101, 102]
+                elif act["resp"] == 203:
+                    self.field = [203, 201]
+                else:
+                    self.field = [act["resp"]]
+                    self.grave = [101, 102]
+
+        class FakeRT:
+            ready = True
+            card_db = db
+            banlist = None
+            def create_session(self, *a, **kw): return DeepComboSession()
+
+        # With ONLY 30 nodes budget (small slice!), solver MUST dive past all 8 dead-end Link-2s and reach 2-Extra Trouble Sunny + EvilTwin!
+        res = search_all_routes(FakeRT(), SearchConfig(
+            main_deck=[101, 102], extra_deck=[201, 202, 203] + [300 + i for i in range(8)],
+            hand_codes=[101], init_grave=[], goal_codes=[],
+            max_routes=5, max_nodes=30, md_banlist=False, auto_bridge=False
+        ))
+        top = res["routes"][0]
+        self.assertGreaterEqual(top["extra_count"], 2)
+        all_route_codes = {c["code"] for r in res["routes"] for c in r["final_field"]}
+        self.assertIn(203, all_route_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

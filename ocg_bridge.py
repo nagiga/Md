@@ -364,13 +364,19 @@ def decode_select_card(buf: bytes, card_db: CardDB, is_tribute: bool = False) ->
 def decode_select_chain(buf: bytes, card_db: CardDB) -> DecisionPoint:
     r = BinReader(buf)
     player = r.u8()
-    spe_count = r.u8()
-    forced = r.u8()
+    chain_count = r.u8()
+    _spe_count = r.u8()
     _hint0 = r.u32()
     _hint1 = r.u32()
     options: List[Dict[str, Any]] = []
-    for i in range(spe_count):
-        _flag = r.u8()
+    has_forced = False
+    for i in range(chain_count):
+        if r.remaining() < 14:
+            break
+        _edesc = r.u8()
+        item_forced = r.u8()
+        if item_forced:
+            has_forced = True
         code = r.u32()
         con = r.u8()
         loc = r.u8()
@@ -383,7 +389,7 @@ def decode_select_chain(buf: bytes, card_db: CardDB) -> DecisionPoint:
             "resp_type": "int",
             "resp": i,
         })
-    if not forced:
+    if not has_forced:
         options.append({"label": "不連鎖", "resp_type": "int", "resp": -1})
     return DecisionPoint(msg_type=MSG_SELECT_CHAIN, player=player, options=options, raw=buf)
 

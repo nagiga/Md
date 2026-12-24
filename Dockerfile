@@ -16,8 +16,8 @@ RUN mkdir -p vendor data/i18n bin \
     && cmake -B build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --parallel \
     && git clone --depth 1 https://github.com/Fluorohydride/ygopro-scripts.git data/CardScripts \
-    && git clone --depth 1 https://github.com/ProjectIgnis/BabelCDB.git data/BabelCDB \
     && git clone --depth 1 https://github.com/mycard/ygopro-database.git /tmp/ygodb \
+    && cp /tmp/ygodb/locales/en-US/cards.cdb data/cards.cdb \
     && (cp /tmp/ygodb/locales/en-US/cards.cdb data/i18n/en.cdb || true) \
     && (cp /tmp/ygodb/locales/ja-JP/cards.cdb data/i18n/ja.cdb || true) \
     && (cp /tmp/ygodb/locales/zh-TW/cards.cdb data/i18n/zh_tw.cdb || true) \
@@ -25,7 +25,7 @@ RUN mkdir -p vendor data/i18n bin \
     && (git clone --depth 1 https://github.com/ProjectIgnis/LFLists.git data/LFLists || true) \
     && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist=md" -o data/md_banlist.json || true) \
     && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?format=master%20duel" | jq -c '[.data[] | .id, (.card_images[]?.id)] | unique' > data/md_pool.json || rm -f data/md_pool.json) \
-    && rm -rf /tmp/ygodb data/CardScripts/.git data/BabelCDB/.git data/LFLists/.git
+    && rm -rf /tmp/ygodb data/CardScripts/.git data/LFLists/.git
 
 FROM python:3.12-slim-bookworm
 
