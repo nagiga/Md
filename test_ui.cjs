@@ -30,7 +30,7 @@ eval(html.split('<script>')[1].split('</script>')[0]);
  for(let i=0;i<4;i++)addPick(36326160);
  el('requireHand').checked=true;
  el('preferLinks').value='1';
- el('autoBridge').checked=true;
+ el('buildMode').value='auto';
  el('templates').checked=false;
  el('aiKey').value='dummy';
  el('maxNodes').value='20000';
@@ -45,12 +45,12 @@ eval(html.split('<script>')[1].split('</script>')[0]);
  assert.strictEqual(posted.prefer_links,true);
  assert(!('min_links' in posted) && !('max_links' in posted));
  assert.strictEqual(posted.auto_bridge,true);
- el('autoBridge').checked=false;
- el('autoBridge').onchange();
+ el('buildMode').value='fixed';
+ el('buildMode').onchange();
  assert.strictEqual(el('openOptions').hidden,true);
  global.fetch=async url=>({ok:true,json:async()=>url==='/api/search'?{job_id:'demo'}:{
    done:true, exploration:{candidates:40,tested:3,replanned:1},routes:['First','Second'].map((name,i)=>({
-    start_hand:[{code:11}], hand_usage:[{step:1,name:'GMX',action:'手牌效果'}],link_path:['A','B','C','D'],link_count:4,added_main:[{code:11+i,name}],added_extra:[],final_field:[],final_grave:[],final_hand:[],steps:['test']
+    deck:{main:[11+i,11+i],extra:[13+i]},start_hand:[{code:11}], hand_usage:[{step:1,name:'GMX',action:'手牌效果'}],link_path:['A','B','C','D'],link_count:4,added_main:[{code:11+i,name}],added_extra:[],final_field:[],final_grave:[],final_hand:[],steps:['test']
    }))
  }});
  await el('startBtn').onclick();
@@ -65,5 +65,8 @@ eval(html.split('<script>')[1].split('</script>')[0]);
  assert.equal(posted.ai_api_key,'');
  assert(!el('startBtn').disabled);
 
+ assert.equal(routeYdk({deck:{main:[1,1,2],extra:[3,3]}}),'#created by MD Solver V5\n#main\n1\n1\n2\n#extra\n3\n3\n!side\n');
+ assert.equal(el('exportYdk').disabled,false);
+ assert.equal(posted.build_mode,'auto');
  console.log('UI checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

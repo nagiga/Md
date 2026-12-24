@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir opencc-python-reimplemented
 
 COPY --from=builder /src/bin ./bin
 COPY --from=builder /src/data ./data
-COPY ocg_bridge.py md_banlist.py discovery.py solver.py server.py index.html ./
+COPY ocg_bridge.py md_banlist.py discovery.py construction.py solver.py server.py index.html ./
 
 EXPOSE 8765
 

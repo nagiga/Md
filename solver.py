@@ -10,12 +10,15 @@ from __future__ import annotations
 import heapq
 from functools import lru_cache
 import time
-from collections import Counter
+from collections import Counter, deque
+from itertools import islice
+from dataclasses import replace
+from construction import DemandPlanner, candidate_hands, compact
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from discovery import (
-    CandidatePackage, OpenIndex, OpenPlanner,
+    CandidatePackage, OpenIndex,
     EffectGraphIndex,
     generate_ai_packages,
     generate_graph_packages,
@@ -167,6 +170,7 @@ class SearchConfig:
     templates: bool = False
     require_hand: bool = True
     prefer_links: bool = True
+    build_mode: str = "auto"
 
 
 @dataclass
@@ -216,7 +220,8 @@ def _record_best_endboard(
         return False
     def rank(r):
         depth = r.get("link_count", 0) if r.get("prefer_links") else 0
-        return (-depth, -int(r.get("extra_count", 0) > 0), -r["score"], len(r["steps"]))
+        return (-depth, -int(r.get("extra_count", 0) > 0), -r["score"],
+                len(r.get("draws", [])), len(r.get("added_main", [])), len(r.get("added_extra", [])), len(r["steps"]))
 
     prev = best_by_field.get(fkey)
     if prev is not None and rank(prev) <= rank(route_obj):
@@ -347,19 +352,22 @@ def _run_package_slice(
                 spent = Counter(st.hand_codes) - Counter(snap["hand"])
                 uses = [dict(code=c, action="離開手牌", step=0) for c in spent.elements()]
                 links = []
-            used_ok = not cfg.require_hand or not cfg.hand_codes or len(uses) == len(st.hand_codes)
+            used_ok = not cfg.require_hand or (not cfg.hand_codes and cfg.build_mode != "reverse") or len(uses) == len(st.hand_codes)
             eligible = settled and used_ok
             if settled:
                 st.max_used = max(st.max_used, len(uses))
                 if used_ok:
                     st.max_links = max(st.max_links, len(links))
             evidence = {
+                "deck": {"main": pkg.main_deck, "extra": pkg.extra_deck},
+                "build_mode": cfg.build_mode,
                 "hand_usage": [dict(u, name=runtime.card_db.name_of(u["code"])) for u in uses],
+                "draws": list(getattr(trace, "draws", ())),
                 "link_count": len(links),
                 "link_path": [runtime.card_db.name_of(c) for c in links],
                 "prefer_links": cfg.prefer_links,
             }
-            if (settled and action_log and pkg.strategy in ("user_deck", "open")
+            if (settled and action_log and pkg.strategy in ("user_deck", "open", "demand")
                     and cfg.auto_bridge and len(st.observations) < 8):
                 field_codes = snap.get("mzone", snap["field"])
                 focus = tuple(dict.fromkeys(field_codes + snap["grave"] + snap["hand"] + snap["banish"]))
@@ -369,8 +377,10 @@ def _run_package_slice(
                     prefix = tuple(dict.fromkeys(st.hand_codes + list(focus) + [
                         code for item in full_rich_labels if isinstance(item, dict)
                         for code in (item.get("codes") or [item.get("code")]) if code]))
-                    keep = tuple(c for c in prefix if c in pkg.main_deck or c in pkg.extra_deck)
-                    st.observations.setdefault((focus, tuple(snap["grave"])), keep)
+                    visible = Counter(field_codes + snap["grave"] + snap["hand"] + snap["banish"])
+                    needed = Counter(prefix) | visible | Counter(st.hand_codes + cfg.init_grave)
+                    keep = tuple((needed & Counter(pkg.main_deck + pkg.extra_deck)).elements())
+                    st.observations.setdefault((focus, tuple(snap["grave"]), tuple(field_codes)), keep)
             step_texts = [s["label"] if isinstance(s, dict) else s for s in (full_rich_labels or labels_log)]
 
             if max_board_mode:
@@ -506,7 +516,11 @@ def _run_package_slice(
                     prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
                     if opt_code in cfg.goal_codes:
                         prio -= 12
-                if cfg.require_hand and cfg.hand_codes and not used_ok:
+                if opt.get("cmd") == 5 and opt_code and cfg.auto_bridge:
+                    # Delay likely summon restrictions without pruning legal lines.
+                    if "lock" in _open_index(runtime.card_db).tags.get(opt_code, ()):
+                        prio += 5
+                if cfg.require_hand and (cfg.hand_codes or cfg.build_mode == "reverse") and not used_ok:
                     prio -= 25 * len(uses)
                     if opt_code in cfg.hand_codes and opt.get("loc") == 2 and opt.get("cmd") in (0, 1, 5):
                         prio -= 32
@@ -537,6 +551,25 @@ def search_all_routes(
             "nodes": 0,
         }
 
+    if cfg.build_mode not in ("auto", "fixed", "reverse"):
+        return {"error": "不支援的構築模式", "routes": [], "nodes": 0}
+    reverse = cfg.build_mode == "reverse"
+    if reverse and (not cfg.goal_codes or cfg.hand_codes):
+        return {"error": "逆向構築請清空起手並指定終場。", "routes": [], "nodes": 0}
+    if cfg.build_mode == "fixed":
+        cfg = replace(cfg, auto_bridge=False, ai_provider="", ai_api_key="", templates=False)
+        stock = Counter(cfg.main_deck + cfg.extra_deck)
+        if any(n > 3 for n in stock.values()):
+            return {"error": "固定牌組同名卡超過三張。", "routes": [], "nodes": 0}
+        for deck, extra in ((cfg.main_deck, False), (cfg.extra_deck, True)):
+            for code in deck:
+                card = runtime.card_db.get(code)
+                if not card or bool(card.is_extra) != extra:
+                    return {"error": "固定牌組含未知卡或主牌與額外位置錯誤。", "routes": [], "nodes": 0}
+        if (Counter(cfg.hand_codes + cfg.init_grave) | Counter(cfg.goal_codes)) - stock:
+            return {"error": "固定牌組缺少指定卡片或張數不足，未補牌。", "routes": [], "nodes": 0}
+    if reverse:
+        cfg = replace(cfg, auto_bridge=True, require_hand=True)
     max_board_mode = len(cfg.goal_codes) == 0
     banlist = getattr(runtime, "banlist", None) if cfg.md_banlist else None
     base_main = list(cfg.main_deck)
@@ -558,6 +591,8 @@ def search_all_routes(
     if banlist:
         base_main, rm_m = banlist.filter_deck(base_main)
         base_extra, rm_e = banlist.filter_deck(base_extra)
+        if cfg.build_mode == "fixed" and (rm_m or rm_e):
+            return {"error": "固定牌組含禁限卡或未實裝卡，請先調整牌組。", "routes": [], "nodes": 0}
         for c in dict.fromkeys(rm_m + rm_e):
             if not banlist.is_released(c):
                 banned_warnings.append(f"已排除 MD 尚未實裝卡：{runtime.card_db.name_of(c)}")
@@ -590,13 +625,18 @@ def search_all_routes(
         return {"error": "主牌最多 60 張，額外最多 15 張。請先騰出空位。", "routes": [], "nodes": 0}
     original = CandidatePackage("原始牌組", "user_deck", base_main, base_extra, [], [])
     generated = []
+    pending_plans = None
     if cfg.auto_bridge and not is_cancelled() and (len(base_main) < 60 or len(base_extra) < 15):
         if on_progress:
             on_progress({"stage": "比對起手、目標素材與卡片效果…", "nodes": 0})
-        planner = OpenPlanner(_open_index(runtime.card_db), banlist, base_main, base_extra,
+        planner = DemandPlanner(_open_index(runtime.card_db), banlist, base_main, base_extra,
                               cfg.hand_codes, cfg.init_grave, cfg.goal_codes)
-        generated = planner.propose(planner.start, cfg.init_grave, [], "從起手與終場反查候選",
-                                    is_cancelled, variants=3)
+        pending_plans = planner.plans(planner.start, cfg.init_grave, [], cfg.hand_codes,
+                                       [], is_cancelled, initial=True)
+        generated.extend(islice(pending_plans, 3))
+        # Retain a broad fallback for effects not recognized by the requirement parser.
+        generated.extend(planner.propose(planner.start, cfg.init_grave, [], "跨系列候選",
+                                         is_cancelled, variants=2))
         if cfg.templates and not is_cancelled():
             packages.extend(generate_graph_packages(
                 runtime.card_db, _get_graph(runtime), banlist, base_main, base_extra,
@@ -641,13 +681,28 @@ def search_all_routes(
             heapq.heappush(st.heap, (0.0, 0, [], []))
             states.append(st)
 
+    # Reverse search interleaves decks and draws hands lazily, by cardinality.
+    reverse_sources = deque()
+    def register(pkg):
+        if reverse:
+            reverse_sources.append((pkg, candidate_hands(pkg, cfg.init_grave)))
+        else:
+            enqueue(pkg)
     for pkg in packages:
-        enqueue(pkg)
+        register(pkg)
+    feedback = deque()
+    hand_sizes = set()
     dynamic_count = 0
     checked = set()
+    peak_links = peak_used = 0
+    best_closest = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
+    best_metric = -1.0
     def stats():
-        return {"max_links": max((st.max_links for st in states), default=0),
-                "max_used": max((st.max_used for st in states), default=0),
+        return {"probes": planner.probes if planner else 0,
+                "needs": list(planner.reasons) if planner else [],
+                "hand_sizes": sorted(hand_sizes),
+                "max_links": max([peak_links]+[st.max_links for st in states]),
+                "max_used": max([peak_used]+[st.max_used for st in states]),
                 "tested": len(checked), "replanned": dynamic_count,
                 "candidates": len(planner.considered) if planner else 0}
 
@@ -663,7 +718,7 @@ def search_all_routes(
 
     # Interleave fresh candidate decks with unfinished queues.
     round_num = 0
-    while any(st.heap for st in states):
+    while any(st.heap for st in states) or reverse_sources or pending_plans or feedback:
         if is_cancelled():
             break
         if not max_board_mode and len(routes) >= cfg.max_routes:
@@ -671,6 +726,35 @@ def search_all_routes(
         if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
             break
         round_num += 1
+        active_count = sum(bool(st.heap) for st in states)
+        # Advance a bounded number of generators per round, not a total cap on replanning.
+        if pending_plans and (round_num > 1 or not states) and active_count < 32 and len(reverse_sources) < 16:
+            revised = next(pending_plans, None)
+            if revised is None:
+                pending_plans = None
+            else:
+                packages.append(revised)
+                register(revised)
+        if reverse_sources and active_count < 48:
+            for _ in range(8):
+                if not reverse_sources or is_cancelled():
+                    break
+                pkg, source = reverse_sources.popleft()
+                starter = next(source, None)
+                if starter:
+                    enqueue(pkg, starter)
+                    reverse_sources.append((pkg, source))
+        if feedback and active_count < 48 and not is_cancelled():
+            focus, grave, keep, starter, board = feedback.popleft()
+            revised = next(planner.plans(focus, grave, keep, starter, board, is_cancelled), None)
+            if revised is None:
+                reason = "局面回饋：" + "、".join(runtime.card_db.name_of(c) for c in focus[:4])
+                candidates = planner.propose(focus, grave, keep, reason, is_cancelled)
+                revised = candidates[0] if candidates else None
+            if revised:
+                packages.append(revised)
+                enqueue(revised, starter)
+                dynamic_count += 1
         # Preserve each deck’s queue across rounds, reserving early turns for feedback.
         if len(states) > 1:
             base_slice = 120 if round_num == 1 else (300 if round_num == 2 else 800)
@@ -678,7 +762,7 @@ def search_all_routes(
                 base_slice = min(24, max(1, cfg.max_nodes // len(states))) if cfg.max_nodes else 24
         else:
             base_slice = 15000 if (max_board_mode and cfg.max_nodes == 0) else 0
-        if planner and dynamic_count < 12:
+        if planner:
             base_slice = min(base_slice or 24, 24)
         for idx, st in enumerate(list(states), 1):
             if not st.heap or is_cancelled():
@@ -693,44 +777,45 @@ def search_all_routes(
             else:
                 slice_budget = base_slice
             checked.add(id(st.pkg))
+            hand_sizes.add(len(st.hand_codes))
             _run_package_slice(
                 runtime, st, cfg, max_board_mode, slice_budget, visit_cap,
                 seen_route_keys, best_by_field, routes,
                 is_cancelled, report if on_progress else None, t0, total_nodes_ref, idx, len(states), round_num,
             )
 
-            if (planner and dynamic_count < 12 and not is_cancelled()
-                    and (max_board_mode or len(routes) < cfg.max_routes)
-                    and (not cfg.max_nodes or total_nodes_ref[0] < cfg.max_nodes)):
-                # Prioritize new resources and paid costs. Bound CPU work even
-                # when no card fits, e.g. the supplied deck is already full.
-                for (focus, grave), keep in reversed(st.observations.items()):
-                    signature = (tuple(sorted(focus)), tuple(sorted(grave)), tuple(st.hand_codes), tuple(sorted(keep)))
-                    if signature in planner.observed or len(planner.observed) >= 36:
+            if planner and not is_cancelled():
+                for (focus, grave, board), keep in reversed(st.observations.items()):
+                    signature = (tuple(sorted(focus)), tuple(sorted(grave)), tuple(st.hand_codes),
+                                 tuple(sorted(keep)), tuple(sorted(board)))
+                    if signature in planner.observed:
                         continue
                     planner.observed.add(signature)
-                    reason = "局面回饋：" + "、".join(runtime.card_db.name_of(c) for c in focus[:4])
-                    proposals = planner.propose(focus, grave, keep, reason, is_cancelled)
-                    if proposals:
-                        revised = proposals[0]
-                        packages.append(revised)
-                        enqueue(revised, st.hand_codes)
-                        dynamic_count += 1
-                        break
+                    feedback.append((focus, grave, keep, st.hand_codes, board))
+                    break
             st.observations.clear()
 
-    best_closest: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
-    best_metric = -1.0
-    for st in states:
-        if st.closest_match >= best_metric:
-            best_metric = st.closest_match
-            best_closest = st.closest_snap
+            peak_links = max(peak_links, st.max_links)
+            peak_used = max(peak_used, st.max_used)
+            if st.closest_match >= best_metric:
+                best_metric = st.closest_match
+                best_closest = st.closest_snap
+        states = [st for st in states if st.heap]
 
+    if cfg.auto_bridge:
+        for ix, route in enumerate(routes):
+            if is_cancelled() or (cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes):
+                break
+            cleaned, spent = compact(runtime, route, cfg.init_grave, is_cancelled)
+            routes[ix] = cleaned
+            total_nodes_ref[0] += spent
+    if not max_board_mode:
+        routes.sort(key=lambda r: (len(r["start_hand"]), len(r["draws"]), len(r["added_main"]), len(r["added_extra"]), len(r["steps"])))
     first = routes[0] if routes else {}
     detail = ""
     if not routes and cfg.require_hand and cfg.hand_codes and stats()["max_used"] < len(cfg.hand_codes):
         detail = f"未確認指定起手全部參與（最多 {stats()['max_used']}/{len(cfg.hand_codes)} 張）。"
-    budget_hit = bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and any(st.heap for st in states))
+    budget_hit = bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and (any(st.heap for st in states) or pending_plans or feedback or reverse_sources))
     stop_reason = ("cancelled" if is_cancelled() else
                    "routes" if not max_board_mode and len(routes) >= cfg.max_routes else
                    "budget" if budget_hit else "frontier")

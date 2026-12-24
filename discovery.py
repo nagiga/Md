@@ -631,6 +631,7 @@ class OpenIndex:
         from collections import defaultdict
         self.db = db
         self.by_name, self.by_set, self.links = (defaultdict(set) for _ in range(3))
+        self.targets, self.sources = defaultdict(set), defaultdict(set)
         self.tags, self.material, self.cards = {}, {}, []
         patterns = {k: re.compile(v) for k, v in self._tags.items()}
         for code, c in db.cards.items():
@@ -678,6 +679,8 @@ class OpenIndex:
                 if not term:
                     continue
                 for other in self.by_name.get(term) or terms.get(term, ()):
+                    self.targets[code].add(other)
+                    self.sources[other].add(code)
                     if code != other:
                         self.links[code].add(other)
                         self.links[other].add(code)
@@ -797,7 +800,7 @@ class OpenPlanner:
                     mechanics.add(kind)
             main, extra = self.main.copy(), self.extra.copy()
             used = set(main + extra)
-            main_limit = min(60, len(self.main) + 12)
+            main_limit = min(60, len(main) + len(keep) + 6 + 2*self.generations)
             extra_limit = 15
             for code in list(keep) + diverse + [c for _, c in ranked]:
                 if code in used or code not in self.i.tags or (self.ban and not self.ban.is_legal(code)):
