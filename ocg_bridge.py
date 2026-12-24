@@ -215,11 +215,13 @@ class CardDB:
                 c.name = c.name_ja
             self._rebuild_search_blob(c, extra_alias=raw_cn)
 
-    def search(self, query: str, limit: int = 60) -> List[Dict[str, Any]]:
+    def search(self, query: str, limit: int = 60, allow_fn: Any = None) -> List[Dict[str, Any]]:
         q_norm = self._norm(query.strip())
         tokens = [t for t in q_norm.split() if t]
         out = []
         for c in self.cards.values():
+            if allow_fn is not None and not allow_fn(c.code):
+                continue
             blob = c.search_blob or self._norm(f"{c.name} {c.name_zh} {c.name_ja} {c.name_en} {c.code}")
             if not tokens or all(t in blob for t in tokens):
                 subs = [x for x in (c.name_ja, c.name_en) if x and x != c.name]

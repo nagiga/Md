@@ -3,7 +3,7 @@
 FROM debian:bookworm-slim AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake git curl ca-certificates \
+    build-essential cmake git curl ca-certificates jq \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -24,6 +24,7 @@ RUN mkdir -p vendor data/i18n bin \
     && (cp /tmp/ygodb/locales/zh-CN/cards.cdb data/i18n/zh_cn.cdb || true) \
     && (git clone --depth 1 https://github.com/ProjectIgnis/LFLists.git data/LFLists || true) \
     && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist=md" -o data/md_banlist.json || true) \
+    && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?format=master%20duel" | jq -c '[.data[] | .id, (.card_images[]?.id)] | unique' > data/md_pool.json || rm -f data/md_pool.json) \
     && rm -rf /tmp/ygodb data/CardScripts/.git data/BabelCDB/.git data/LFLists/.git
 
 FROM python:3.12-slim-bookworm

@@ -48,6 +48,21 @@
   small{color:var(--dim);font-size:12px}
   #zoomModal{position:fixed;inset:0;background:rgba(5,10,18,.86);display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;padding:20px;z-index:99}
   #zoomModal img{max-width:min(86vw,360px);max-height:74dvh;border-radius:10px;border:1px solid #415d7c;box-shadow:0 12px 36px rgba(0,0,0,.6)}
+  .view-toggle{display:flex;gap:6px;margin:8px 0 4px}
+  .view-toggle button.on{background:#12382c;border-color:var(--ok);color:var(--ok)}
+  .flow-wrap{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:6px 0}
+  .flow-node{display:flex;align-items:center;gap:10px;background:#101a2d;border:1px solid var(--b);border-left:4px solid var(--a);border-radius:10px;padding:8px 10px}
+  .flow-node.start{border-left-color:var(--ok);background:#0f201e}
+  .flow-node.end{border-left-color:#f6c453;background:#201b10}
+  .flow-node.k-act{border-left-color:#b388ff}
+  .flow-node.k-sel{border-left-color:#5ea2ff}
+  .flow-node.k-sum{border-left-color:#38d39f}
+  .flow-node img{width:40px;height:58px;border-radius:4px;border:1px solid var(--b);object-fit:cover;flex:0 0 40px;cursor:zoom-in}
+  .flow-badge{min-width:24px;height:24px;border-radius:999px;background:#1c2d4a;color:var(--a);display:grid;place-items:center;font-size:11px;font-weight:700;flex:0 0 24px}
+  .flow-arrow{text-align:center;color:var(--dim);font-size:14px;line-height:1.1;padding:2px 0;user-select:none}
+  .flow-title{font-size:12px;font-weight:700;color:var(--t)}
+  .flow-thumbs{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+  .flow-thumbs img{width:46px;height:67px}
 </style>
 </head>
 <body>
@@ -212,7 +227,8 @@ async function checkStatus(){
 
 async function loadPool(q){
   try {
-    const res = await fetch('/api/cards?q=' + encodeURIComponent(q)).then(x => x.json());
+    const mdOnly = $('mdBanlist') && $('mdBanlist').checked ? 1 : 0;
+    const res = await fetch('/api/cards?q=' + encodeURIComponent(q) + '&md_only=' + mdOnly).then(x => x.json());
     poolResults = res.cards || [];
     for (const c of poolResults) cardCache.set(c.code, c);
     if (leftTab === 'pool') renderList();
@@ -438,6 +454,15 @@ window.adoptAutoCards = function(){
   $('progText').textContent = '已將自動補齊的卡片加入你的牌組。';
 };
 
+let routeViewMode = 'flow';
+window.setRouteView = m => { routeViewMode = m; renderRoutes(); };
+function flowKindClass(label){
+  const s = label || '';
+  if (/召喚|特召|蓋放/.test(s)) return 'k-sum';
+  if (/發動|連鎖/.test(s)) return 'k-act';
+  if (/選擇/.test(s)) return 'k-sel';
+  return '';
+}
 function renderRoutes(){
   if (!foundRoutes.length){
     $('routeTabs').innerHTML = '';
@@ -448,15 +473,40 @@ function renderRoutes(){
   ).join('');
   const cur = foundRoutes[selectedRoute];
   const pkgBadge = cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '';
+  const viewSwitch = '<div class="view-toggle"><button class="sm ' + (routeViewMode === 'flow' ? 'on' : '') + '" onclick="setRouteView(\'flow\')">視覺流程圖</button><button class="sm ' + (routeViewMode === 'list' ? 'on' : '') + '" onclick="setRouteView(\'list\')">文字步驟</button></div>';
   const boardHtml = cur.final_field.map(x =>
     '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
     + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
     + '<span>' + esc(x.name) + '</span></div>'
   ).join('');
-  $('routeView').innerHTML =
-    pkgBadge + '<div style="padding:8px 0"><b>終場陣容：</b><div class="board-row">' + boardHtml + '</div>'
-    + '<small>剩餘手牌：' + (cur.final_hand.map(x => esc(x.name)).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => esc(x.name)).join('、') || '無') + '</small></div>'
-    + (cur.steps && cur.steps.length ? cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('') : '<div class="step"><i>✓</i><div>起始局面即已達成目標。</div></div>');
+  const tailMeta = '<small>剩餘手牌：' + (cur.final_hand.map(x => esc(x.name)).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => esc(x.name)).join('、') || '無') + '</small>';
+
+  if (routeViewMode === 'flow'){
+    const startCards = (cur.start_hand && cur.start_hand.length) ? cur.start_hand : hand.map(c => ({code: c, name: nameOf(c)}));
+    let flow = '<div class="flow-wrap">';
+    flow += '<div class="flow-node start"><div class="flow-badge">起</div><div style="min-width:0"><div class="flow-title">起手條件</div><div class="flow-thumbs">'
+      + startCards.map(x => '<img loading="lazy" src="' + imgSmall(x.code) + '" title="' + esc(x.name) + '" onclick="zoomCard(' + x.code + ')" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">').join('')
+      + '</div></div></div>';
+    const rich = (cur.steps_rich && cur.steps_rich.length) ? cur.steps_rich : (cur.steps || []).map(s => ({label: s, code: 0, codes: []}));
+    if (rich.length){
+      rich.forEach((st, idx) => {
+        flow += '<div class="flow-arrow">↓</div>';
+        const cls = flowKindClass(st.label);
+        const codes = (st.codes && st.codes.length) ? st.codes : (st.code ? [st.code] : []);
+        const imgs = codes.slice(0, 3).map(cid => '<img loading="lazy" src="' + imgSmall(cid) + '" onclick="zoomCard(' + cid + ')" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">').join('');
+        flow += '<div class="flow-node ' + cls + '"><div class="flow-badge">' + (idx + 1) + '</div>' + imgs + '<div style="min-width:0"><div class="flow-title">' + esc(st.label) + '</div></div></div>';
+      });
+    }
+    flow += '<div class="flow-arrow">↓</div>';
+    flow += '<div class="flow-node end"><div class="flow-badge">終</div><div style="min-width:0"><div class="flow-title">達成終場陣容</div><div class="board-row" style="margin:6px 0">' + boardHtml + '</div>' + tailMeta + '</div></div>';
+    flow += '</div>';
+    $('routeView').innerHTML = pkgBadge + viewSwitch + flow;
+  } else {
+    $('routeView').innerHTML =
+      pkgBadge + viewSwitch + '<div style="padding:8px 0"><b>終場陣容：</b><div class="board-row">' + boardHtml + '</div>'
+      + tailMeta + '</div>'
+      + (cur.steps && cur.steps.length ? cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('') : '<div class="step"><i>✓</i><div>起始局面即已達成目標。</div></div>');
+  }
 }
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
@@ -542,6 +592,7 @@ function syncAiModelOptions(){
 try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
 syncAiModelOptions();
 ['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
+$('mdBanlist').addEventListener('change', () => loadPool(($('q') && $('q').value) || ''));
 checkStatus();
 renderBoxes();
 </script>

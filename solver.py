@@ -79,7 +79,7 @@ class SearchConfig:
 @dataclass
 class _PackageState:
     pkg: CandidatePackage
-    heap: List[Tuple[float, int, List[Dict[str, Any]], List[str]]] = field(default_factory=list)
+    heap: List[Tuple[float, int, List[Dict[str, Any]], List[Dict[str, Any]]]] = field(default_factory=list)
     order: int = 0
     seen_visits: Dict[Tuple, int] = field(default_factory=dict)
     closest_snap: Dict[str, List[int]] = field(default_factory=dict)
@@ -147,7 +147,8 @@ def _run_package_slice(
                 st.closest_snap = snap
 
             if is_win(snap["field"], cfg.goal_codes, cfg.exact):
-                rkey = tuple(labels_log)
+                step_texts = [s["label"] if isinstance(s, dict) else s for s in labels_log]
+                rkey = tuple(step_texts)
                 if rkey not in seen_route_keys:
                     seen_route_keys.add(rkey)
                     routes.append({
@@ -156,7 +157,9 @@ def _run_package_slice(
                         "rationale": pkg.rationale,
                         "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                         "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
-                        "steps": labels_log,
+                        "steps": step_texts,
+                        "steps_rich": labels_log,
+                        "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in cfg.hand_codes],
                         "final_field": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["field"]],
                         "final_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["hand"]],
                         "final_grave": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["grave"]],
@@ -187,7 +190,8 @@ def _run_package_slice(
             for opt in dec.options:
                 st.order += 1
                 next_log = action_log + [{"resp_type": opt["resp_type"], "resp": opt["resp"]}]
-                next_labels = labels_log + [opt["label"]]
+                opt_code = int(opt.get("code") or (opt.get("codes") or [0])[0] or 0)
+                next_labels = labels_log + [{"label": opt["label"], "code": opt_code, "codes": list(opt.get("codes") or ([opt_code] if opt_code else []))}]
                 prio = len(next_log) - matched * 2.5
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
@@ -219,7 +223,9 @@ def search_all_routes(
         base_main, rm_m = banlist.filter_deck(base_main)
         base_extra, rm_e = banlist.filter_deck(base_extra)
         for c in dict.fromkeys(rm_m + rm_e):
-            if banlist.limit_of(c) == 0:
+            if not banlist.is_released(c):
+                banned_warnings.append(f"已排除 MD 尚未實裝卡：{runtime.card_db.name_of(c)}")
+            elif banlist.limit_of(c) == 0:
                 banned_warnings.append(f"已依 MD 禁卡表排除禁止卡：{runtime.card_db.name_of(c)}")
 
     packages: List[CandidatePackage] = []

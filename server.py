@@ -63,8 +63,11 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/status":
             return self._send_json(200, RUNTIME.status())
         if u.path == "/api/cards":
-            q = parse_qs(u.query).get("q", [""])[0]
-            return self._send_json(200, {"cards": RUNTIME.card_db.search(q, limit=60)})
+            qs = parse_qs(u.query)
+            q = qs.get("q", [""])[0]
+            md_only = qs.get("md_only", ["1"])[0] != "0"
+            allow_fn = RUNTIME.banlist.is_released if md_only else None
+            return self._send_json(200, {"cards": RUNTIME.card_db.search(q, limit=60, allow_fn=allow_fn)})
         if u.path.startswith("/api/search/"):
             jid = u.path.split("/")[-1]
             with JOBS_LOCK:
