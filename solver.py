@@ -374,11 +374,13 @@ def _run_package_slice(
             if dec is None or len(action_log) >= cfg.max_depth:
                 continue
 
-            sig = state_signature(snap, dec.msg_type)
-            visits = st.seen_visits.get(sig, 0)
-            if visits >= visit_cap:
-                continue
-            st.seen_visits[sig] = visits + 1
+            # Only deduplicate at MSG_SELECT_IDLECMD (11) — NEVER mid-summon (MSG_SELECT_UNSELECT_CARD) or mid-trigger!
+            if dec.msg_type == 11:
+                sig = state_signature(snap, dec.msg_type)
+                visits = st.seen_visits.get(sig, 0)
+                if visits >= visit_cap:
+                    continue
+                st.seen_visits[sig] = visits + 1
 
             opts = dec.options
             if max_board_mode and len(opts) > 1:
@@ -527,7 +529,6 @@ def search_all_routes(
 
     # In max_board_mode with unlimited nodes, default cap per package slice so rounds stay responsive
     round_num = 0
-    base_slice = 1500 if len(states) > 1 else (15000 if max_board_mode and cfg.max_nodes == 0 else 0)
     while any(st.heap for st in states):
         if is_cancelled():
             break
@@ -536,6 +537,11 @@ def search_all_routes(
         if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
             break
         round_num += 1
+        # Progressive round-robin slice so ALL 7 axes produce results quickly in Round 1, then deepen!
+        if len(states) > 1:
+            base_slice = 160 if round_num == 1 else (350 if round_num == 2 else 800)
+        else:
+            base_slice = 15000 if (max_board_mode and cfg.max_nodes == 0) else 0
         for idx, st in enumerate(states, 1):
             if not st.heap or is_cancelled():
                 continue

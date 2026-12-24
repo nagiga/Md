@@ -49,7 +49,9 @@ MSG_WAITING = 3
 MSG_SELECT_SUM = 23
 MSG_SELECT_POSITION    = 19
 MSG_SELECT_TRIBUTE     = 20
+MSG_SORT_CHAIN         = 21
 MSG_SELECT_COUNTER     = 22
+MSG_SORT_CARD          = 25
 MSG_SELECT_SUM         = 23
 MSG_SELECT_DISFIELD    = 24
 MSG_SELECT_UNSELECT_CARD = 26
@@ -550,6 +552,36 @@ def decode_select_sum(buf: bytes, card_db: CardDB) -> DecisionPoint:
 
 
 
+
+def decode_select_counter(buf: bytes) -> DecisionPoint:
+    """Decodes MSG_SELECT_COUNTER (22) (e.g. Selene removing 3 Spell Counters)."""
+    r = BinReader(buf)
+    player = r.u8()
+    _ctype = r.u16()
+    need = r.u16()
+    cnt = r.u8()
+    avails: List[int] = []
+    for _ in range(cnt):
+        if r.remaining() < 9:
+            break
+        _code = r.u32()
+        _con, _loc, _seq = r.u8(), r.u8(), r.u8()
+        avails.append(r.u16())
+    rem = need
+    picks: List[int] = []
+    for av in avails:
+        take = min(rem, av)
+        picks.append(take)
+        rem -= take
+    payload = b"".join(struct.pack("<H", x) for x in picks)
+    return DecisionPoint(
+        msg_type=MSG_SELECT_COUNTER,
+        player=player,
+        options=[{"label": f"移除 {need} 個計數器", "resp_type": "bytes", "resp": payload}],
+        raw=buf,
+    )
+
+
 def _skip_notification_msg(raw: bytes, pos: int) -> Optional[int]:
     """
     Returns the byte length of a non-decision ygopro-core notification message at raw[pos],
@@ -720,7 +752,7 @@ class OCGCoreRuntime:
             if fill_fn is not None:
                 fill_fn(
                     data_ptr,
-                    c.code, c.alias, c.setcode,
+                    c.code, c.alias, (c.setcode & 0xFFFFFFFFFFFFFFFF),
                     c.ctype, c.level, c.attribute, c.race,
                     c.attack, c.defense,
                     c.lscale, c.rscale, c.link_marker,
@@ -936,10 +968,23 @@ class DuelSession:
                     last_decision = None
                     pos = mlen
                     break
-                if mtype == MSG_SELECT_PLACE:
+                if mtype in (MSG_SELECT_PLACE, MSG_SELECT_DISFIELD):
                     # Auto-pick first legal open zone (handles EMZ #5/#6 automatically) to avoid 2x branching per summon
                     dec_pl = decode_place(payload)
                     self.send_response(dec_pl.options[0])
+                    auto_handled = True
+                    last_decision = None
+                    pos = mlen
+                    break
+                if mtype == MSG_SELECT_COUNTER:
+                    dec_cnt = decode_select_counter(payload)
+                    self.send_response(dec_cnt.options[0])
+                    auto_handled = True
+                    last_decision = None
+                    pos = mlen
+                    break
+                if mtype in (MSG_SORT_CHAIN, MSG_SORT_CARD):
+                    self.send_response({"resp_type": "int", "resp": -1})
                     auto_handled = True
                     last_decision = None
                     pos = mlen
