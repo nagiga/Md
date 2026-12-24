@@ -96,25 +96,27 @@
       <button id="tabDeck" class="grow">已載入牌組 (<span id="deckCnt">0</span>)</button>
     </div>
     <div id="targetBanner" class="banner">目前選取目標：<b>起手</b>（點卡片「＋起手」直接加入，點卡圖可放大）</div>
-    <input id="filter" type="search" placeholder="搜繁中 / 日文 / 英文卡名或卡號（如 小紅 / 小藍 / Slifer）">
+    <input id="filter" type="search" placeholder="搜繁中 / 日文 / 英文卡名或卡號（如 天空龍 / ライブツイン / Slifer）">
     <div id="cardList" class="list"><small>請輸入卡名或卡號搜尋，或切到「已載入牌組」。</small></div>
   </section>
 
   <section id="secCond">
     <div class="row"><h2 class="grow"><span>02</span>起手與終場條件</h2><button id="clearSel" class="sm">重設</button></div>
-    <select id="buildMode" style="width:100%" aria-label="構築模式">
-      <option value="auto" selected>自動構築 · 固定起手，補主牌與額外</option>
-      <option value="fixed">固定牌組 · 僅用現有卡片</option>
-      <option value="reverse">逆向構築 · 依終場試 1～5 張起手</option>
-    </select>
-    <small id="modeHint"></small>
     <small>點下方任一格切換加入目標（手機會自動跳到 01 選卡區）。</small>
+    <select id="buildMode" style="width:100%" aria-label="構築模式">
+      <option value="auto" selected>自動構築 · 固定起手，依缺口補主牌與額外</option>
+      <option value="fixed">固定牌組 · 僅用現有卡片</option>
+      <option value="reverse">逆向構築 · 依終場反推短起手</option>
+    </select>
+    <div class="row" style="margin-top:6px"><label for="maxHandSize" style="font-size:12px;opacity:.85">逆向起手上限</label><select id="maxHandSize" aria-label="逆向起手張數上限" style="width:auto"><option value="1">1 卡起手</option><option value="2">2 卡起手</option><option value="3">3 卡起手</option><option value="4">4 卡起手</option><option value="5" selected>5 卡起手（預設）</option></select></div>
     <div id="boxHand" class="pick active">
-      <div class="pick-hd"><b>起手（逆向構築時請留空）</b><button class="sm" onclick="event.stopPropagation();focusBox('hand',true)">＋去選卡</button></div>
+      <div class="pick-hd"><b>起手（選填 · 留空由牌組自動試 1 卡起手）</b><button class="sm" onclick="event.stopPropagation();focusBox('hand',true)">＋去選卡</button></div>
       <div id="chipsHand" class="chips"></div>
     </div>
-    <label class="row" style="font-size:13px"><input type="checkbox" id="requireHand" checked>
-      指定起手每張都要用到（含手牌代價，不含單純蓋放）</label>
+    <label class="row" style="font-size:13px;cursor:pointer">
+      <input id="requireHand" type="checkbox" checked style="width:16px;height:16px;margin:0">
+      <span>指定起手每張都要參與（含手牌代價／素材／蓋放後發動）</span>
+    </label>
     <div id="boxGrave" class="pick">
       <div class="pick-hd"><b>起始墓地（選填）</b><button class="sm" onclick="event.stopPropagation();focusBox('grave',true)">＋去選卡</button></div>
       <div id="chipsGrave" class="chips"></div>
@@ -124,38 +126,32 @@
       <div id="chipsGoal" class="chips"></div>
     </div>
     <div class="row">
-      <select id="preferLinks" class="grow" aria-label="自動終場排序">
-        <option value="1">優先探索更多 Link</option>
-        <option value="0">優先終場強度</option>
-      </select>
-    </div>
-    <small>Link 次數不限，僅統計從額外牌組成功登場的 Link 怪。留空終場可繼續探索，指定終場則在達標時收錄該分支。</small>
-    <div class="row">
-      <select id="maxRoutes" class="grow" aria-label="最多路線數">
-        <option value="1">指定終場找到 1 條即停／最大終場取前 1 名</option>
+      <select id="preferLinks" class="grow" aria-label="終場排序">
+      <option value="1" selected>優先多額外展開（融合／同步／超量／Link）</option>
+      <option value="0">優先終場干擾強度</option>
+    </select>
+    </div><div class="row"><select id="maxRoutes" class="grow" aria-label="最多路線數">
         <option value="10" selected>最多列出 10 條路線</option>
         <option value="25">最多列出 25 條路線</option>
         <option value="50">最多列出 50 條路線</option>
         <option value="100">最多列出 100 條路線</option>
       </select>
       <select id="maxNodes" class="grow" aria-label="搜尋上限">
-        <option value="20000" selected>標準 · 20,000 狀態</option>
+        <option value="20000">標準 · 20,000 狀態</option>
         <option value="100000">深入 · 100,000 狀態</option>
-        <option value="0">無限制（多輪持續深入）</option>
+        <option value="0" selected>無限制（多輪持續深入）</option>
       </select>
     </div>
     <label class="row" style="font-size:13px;cursor:pointer">
       <input id="mdBanlist" type="checkbox" checked style="width:16px;height:16px;margin:0">
       <span>嚴格套用 Master Duel 禁卡表（自動排除 MD 禁卡）</span>
     </label>
-    <div id="openOptions">
-      <label class="row" style="font-size:13px;cursor:pointer">
-        <input id="templates" type="checkbox" style="width:16px;height:16px;margin:0">
-        <span>同時測試預設牌組軸（刻魔、破械等）</span>
-      </label>
-      <small>先試原牌組，再依卡名、效果文字與素材條件補牌。補牌後從原始起手重驗，保留指定牌，主牌最多 60 張、額外最多 15 張。搜尋有範圍限制，未找到不代表無解。</small>
-    </div>
-    <details id="aiOptions" style="background:#0d1623;border:1px solid #28405a;border-radius:10px;padding:8px 10px">
+    <label class="row" style="font-size:13px;cursor:pointer">
+      <input id="autoBridge" type="checkbox" checked style="width:16px;height:16px;margin:0">
+      <span>需求驅動自動構築（分析資源缺口→全卡池搜尋→反推取得手段）</span>
+    </label>
+    <label class="row" style="font-size:13px;cursor:pointer"><input id="templates" type="checkbox" style="width:16px;height:16px;margin:0"><span>同時附加傳統預設軸（刻魔／閃靈／破械等）</span></label>
+    <details style="background:#0d1623;border:1px solid #28405a;border-radius:10px;padding:8px 10px">
       <summary style="cursor:pointer;font-size:13px;color:var(--a)">AI 輔助發想（選填 Gemini / OpenAI API Key）</summary>
       <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">
         <select id="aiProvider" style="width:100%" aria-label="AI 供應商">
@@ -172,7 +168,7 @@
           <option value="gpt-4o">gpt-4o</option>
         </select>
         <input id="aiModel" type="text" style="width:100%" placeholder="或手動輸入自訂模型名稱（選填）">
-        <input id="aiKey" type="password" style="width:100%" placeholder="貼上 API Key（啟用 AI 時會經伺服器轉送，不再自動儲存）">
+        <input id="aiKey" type="password" style="width:100%" placeholder="貼上 API Key（僅存於本機瀏覽器，不存伺服器）">
       </div>
     </details>
     <div class="row">
@@ -180,19 +176,17 @@
         <option value="0">至少包含目標</option>
         <option value="1">場上完全一致</option>
       </select>
-      <button id="startBtn" class="primary grow">開始搜尋</button>
+      <button id="startBtn" class="primary grow">搜尋所有可行路線</button>
       <button id="cancelBtn" hidden>取消</button>
     </div>
     <small id="progText"></small>
   </section>
 
   <section id="secResult">
-    <div class="row"><h2 class="grow"><span>03</span>已找到的路線（ocgcore 實測）</h2><button id="exportYdk" class="sm" disabled>下載此路線 .ydk</button><button id="copyBtn" class="sm">複製目前路線</button></div>
+    <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="exportYdk" class="sm" disabled>下載此路線 .ydk</button><button id="copyBtn" class="sm">複製目前路線</button></div>
     <div id="warnBox" style="display:none;padding:8px 10px;border-radius:8px;background:#2b2116;border:1px solid #694e2c;color:#ffc47b;font-size:12px"></div>
-    <small id="needs" style="display:block;overflow-wrap:anywhere"></small>
-    <small id="exploration" aria-live="polite"></small>
     <details id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></details>
-    <div id="routeTabs" class="tabs"></div>
+    <small id="needs" style="display:block;overflow-wrap:anywhere"></small><small id="exploration" aria-live="polite"></small><div id="routeTabs" class="tabs"></div>
     <div id="routeView" class="list"><small>只需選起手與終場即可開搜（已開啟自動補齊中間展開卡），或匯入 .ydk。</small></div>
   </section>
 </main>
@@ -208,7 +202,7 @@ const $ = id => document.getElementById(id);
 let mainDeck = [], extraDeck = [], hand = [], initGrave = [], goals = [];
 let cardCache = new Map();
 let activeBox = 'hand', leftTab = 'pool';
-let currentJob = null, cancelRequested = false, searchTimer = null;
+let currentJob = null, pollTimer = null, searchTimer = null;
 let foundRoutes = [], selectedRoute = 0, poolResults = [];
 
 const BOX_LABEL = { hand: '起手', grave: '起始墓地', goal: '終場目標' };
@@ -235,8 +229,8 @@ async function checkStatus(){
     if (r.ready){
       b.className = 'badge';
       const bl = r.banlist ? ' · MD 禁卡排除 ' + r.banlist.forbidden_count + ' 張' : '';
-      b.textContent = (r.version || '') + ' · ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
-      loadPool($('filter').value.trim());
+      b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
+      loadPool('');
     } else {
       b.className = 'badge warn';
       b.textContent = '尚未編譯 ocgcore';
@@ -247,30 +241,14 @@ async function checkStatus(){
   }
 }
 
-const poolCache = new Map();
-const cardQuery = q => ({__proto__:null,'小紅':'36326160','小藍':'73810864','雙子小紅':'36326160','雙子小藍':'73810864'}[q] || q);
-let pendingPool;
-async function requestJSON(url, options = {}){
-  const response = await fetch(url, options);
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  return response.json();
-}
 async function loadPool(q){
-  pendingPool?.abort();
-  const ticket = pendingPool = new AbortController();
-  const key = '/api/cards?q=' + encodeURIComponent(cardQuery(q)) + '&md_only=' + Number($('mdBanlist').checked);
   try {
-    const cards = poolCache.get(key) || (await requestJSON(key, {signal: ticket.signal})).cards;
-    if (ticket.signal.aborted || $('filter').value.trim() !== q) return;
-    if (!Array.isArray(cards)) throw new Error('卡片資料格式錯誤');
-    poolCache.set(key, cards);
-    if (poolCache.size > 64) poolCache.delete(poolCache.keys().next().value);
-    poolResults = cards;
-    for (const c of cards) cardCache.set(c.code, c);
+    const mdOnly = $('mdBanlist') && $('mdBanlist').checked ? 1 : 0;
+    const res = await fetch('/api/cards?q=' + encodeURIComponent(q) + '&md_only=' + mdOnly).then(x => x.json());
+    poolResults = res.cards || [];
+    for (const c of poolResults) cardCache.set(c.code, c);
     if (leftTab === 'pool') renderList();
-  } catch (e) {
-    if (!ticket.signal.aborted && leftTab === 'pool') $('cardList').textContent = '讀取失敗，請重新輸入。';
-  }
+  } catch (e) {}
 }
 
 function deckCountOf(code){
@@ -325,7 +303,7 @@ function renderList(){
     $('cardList').innerHTML = poolResults.map(c => renderCardRow(c, false)).join('');
     return;
   }
-  const q = cardQuery($('filter').value.trim()).toLowerCase();
+  const q = $('filter').value.trim().toLowerCase();
   const seen = new Map();
   for (const c of [...mainDeck, ...extraDeck]){
     if (!seen.has(c.code)) seen.set(c.code, c);
@@ -383,18 +361,7 @@ window.addPick = function(code){
   }
   const card = cardCache.get(code) || [...mainDeck, ...extraDeck].find(c => c.code === code) || { code, name: String(code), extra: false };
   cardCache.set(code, card);
-  const zone = activeBox === 'goal' ? goals : [...hand, ...initGrave];
-  const needed = zone.filter(x => x === code).length + 1;
-  if (needed > 3 || (activeBox === 'hand' && card.extra)){
-    $('progText').textContent = needed > 3 ? '同名卡最多三張。' : '額外怪獸不能放進起手。';
-    return;
-  }
-  if ($('buildMode').value === 'fixed' && deckCountOf(code) < needed) {
-    $('progText').textContent = '固定牌組沒有足夠張數，請先修改牌組。'; return;
-  }
-  if ($('buildMode').value === 'reverse' && activeBox === 'hand'){
-    $('progText').textContent = '逆向構築會自行挑起手，若要指定起手請改選自動構築。'; return;
-  }
+  const needed = arr.filter(x => x === code).length + 1;
   while (deckCountOf(code) < Math.min(needed, 3)){
     (card.extra ? extraDeck : mainDeck).push({ code: card.code, name: card.name, extra: !!card.extra });
   }
@@ -418,7 +385,7 @@ $('tabPool').onclick = () => {
   leftTab = 'pool';
   $('tabPool').classList.add('on');
   $('tabDeck').classList.remove('on');
-  $('filter').placeholder = '搜繁中 / 日文 / 英文卡名或卡號（如 小紅 / 小藍 / Slifer）';
+  $('filter').placeholder = '搜繁中 / 日文 / 英文卡名或卡號（如 天空龍 / ライブツイン / Slifer）';
   loadPool($('filter').value.trim());
   renderList();
 };
@@ -432,8 +399,6 @@ $('tabDeck').onclick = () => {
 
 $('filter').oninput = () => {
   if (leftTab === 'pool'){
-    pendingPool?.abort();
-    $('cardList').textContent = '搜尋中…';
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => loadPool($('filter').value.trim()), 200);
   } else {
@@ -491,8 +456,8 @@ function renderAutoAdded(info){
   const box = $('autoAddedBox');
   if (!all.length){ box.style.display = 'none'; return; }
   box.style.display = 'block';
-  box.innerHTML = '<summary style="cursor:pointer;font-size:12px;color:var(--a);font-weight:700">此路線測試牌組的候選卡（不一定有用到，共 ' + all.length + ' 張，點此展開卡圖）</summary>'
-    + '<div class="row" style="margin-top:6px"><button class="sm" onclick="adoptAutoCards()">＋加入本路線候選卡</button></div>'
+  box.innerHTML = '<summary style="cursor:pointer;font-size:12px;color:var(--a);font-weight:700">本次自動補齊的中間展開卡（' + all.length + ' 張，點此展開卡圖）</summary>'
+    + '<div class="row" style="margin-top:6px"><button class="sm" onclick="adoptAutoCards()">＋全部收進我的牌組</button></div>'
     + '<div class="board-row">' + all.map(x =>
         '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
         + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
@@ -500,18 +465,9 @@ function renderAutoAdded(info){
       ).join('') + '</div>';
 }
 window.adoptAutoCards = function(){
-  let count = 0;
-  for (const extra of [false, true]){
-    const deck = extra ? extraDeck : mainDeck;
-    for (const c of (extra ? lastAutoAdded.extra : lastAutoAdded.main) || []){
-      const actual = foundRoutes[selectedRoute]?.deck;
-      const wanted = actual ? (extra ? actual.extra : actual.main).filter(x=>x===c.code).length : 1;
-      if (deck.length >= (extra ? 15 : 60) || deckCountOf(c.code) >= Math.min(3,wanted)) continue;
-      addToDeck({ ...c, extra });
-      count++;
-    }
-  }
-  $('progText').textContent = '已加入 ' + count + ' 張新卡，略過已有卡與超出牌組上限的卡。';
+  for (const c of (lastAutoAdded.main || [])) addToDeck({ ...c, extra: false });
+  for (const c of (lastAutoAdded.extra || [])) addToDeck({ ...c, extra: true });
+  $('progText').textContent = '已將自動補齊的卡片加入你的牌組。';
 };
 
 let routeViewMode = 'flow';
@@ -523,28 +479,17 @@ function flowKindClass(label){
   if (/選擇/.test(s)) return 'k-sel';
   return '';
 }
-function routeEvidence(route){
-  const used = (route.hand_usage || []).map(u => u.name + '（' + (u.step ? '第 ' + u.step + ' 步，' : '') + u.action + '）');
-  const links = route.link_path || [];
-  return '起手參與 ' + used.length + '/' + (route.start_hand || []).length + ' 張　' + (used.join('、') || '未確認使用')
-    + '\n額外登場 Link ' + links.length + ' 次　' + links.join(' → ')
-    + (route.draws?.length ? '\n途中抽了 ' + route.draws.length + ' 張，結果可能受牌序影響。' : '');
-}
 function renderRoutes(){
-  $('exportYdk').disabled = !foundRoutes[selectedRoute]?.deck;
+  if ($('exportYdk')) $('exportYdk').disabled = !foundRoutes[selectedRoute]?.deck;
   if (!foundRoutes.length){
     $('routeTabs').innerHTML = '';
     return;
   }
   $('routeTabs').innerHTML = foundRoutes.map((r, i) =>
-    '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + ' · Link ' + (r.link_count || 0) + ' 次' + (r.score_label ? ' · ' + esc(r.score_label) : '') + '（' + r.steps.length + ' 步）</button>'
+    '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + (r.score_label ? ' · ' + esc(r.score_label) : '') + '（' + r.steps.length + ' 步）</button>'
   ).join('');
   const cur = foundRoutes[selectedRoute];
-  renderAutoAdded({main:cur.added_main || [], extra:cur.added_extra || []});
-  const deckNote = cur.deck ? '\n實測牌組　主牌 ' + cur.deck.main.length + ' · 額外 ' + cur.deck.extra.length
-    + (cur.deck.main.length < 40 ? '（測試用，主牌未滿 40 張）' : '') : '';
-  const evidence = routeEvidence(cur) + deckNote + (cur.reduced ? '\n移除 ' + cur.reduced + ' 張候選卡後已重跑驗證' : '');
-  const pkgBadge = '<div class="banner" style="white-space:pre-line;overflow-wrap:anywhere">' + esc(evidence) + '</div>' + (cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '');
+  const pkgBadge = cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '';
   const viewSwitch = '<div class="view-toggle"><button class="sm ' + (routeViewMode === 'flow' ? 'on' : '') + '" onclick="setRouteView(\'flow\')">視覺流程圖</button><button class="sm ' + (routeViewMode === 'list' ? 'on' : '') + '" onclick="setRouteView(\'list\')">文字步驟</button></div>';
   const boardHtml = cur.final_field.map(x =>
     '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
@@ -580,52 +525,33 @@ function renderRoutes(){
       + (cur.steps && cur.steps.length ? cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('') : '<div class="step"><i>✓</i><div>起始局面即已達成目標。</div></div>');
   }
 }
+
+function routeYdk(route){
+  return ['#created by MD Solver V5.1', '#main', ...(route.deck?.main || []), '#extra', ...(route.deck?.extra || []), '!side', ''].join('\n');
+}
+if ($('exportYdk')) {
+  $('exportYdk').onclick = () => {
+    const r = foundRoutes[selectedRoute];
+    if (!r?.deck) return;
+    const blob = new Blob([routeYdk(r)], {type:'text/plain;charset=utf-8'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'MD_V51_route_' + (selectedRoute + 1) + '.ydk';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+}
+
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
-function routeYdk(route) {
-  return ['#created by MD Solver V5', '#main', ...route.deck.main, '#extra', ...route.deck.extra, '!side', ''].join('\n');
-}
-$('exportYdk').onclick = () => {
-  const route = foundRoutes[selectedRoute];
-  if (!route?.deck) return;
-  const blob = new Blob([routeYdk(route)], {type:'text/plain;charset=utf-8'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'MD_V5_route_' + (selectedRoute + 1) + '.ydk';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-};
-$('buildMode').onchange = () => {
-  const mode = $('buildMode').value || 'auto';
-  $('openOptions').hidden = $('aiOptions').hidden = mode === 'fixed';
-  $('requireHand').disabled = mode === 'reverse';
-  if (mode === 'reverse') $('requireHand').checked = true;
-  $('modeHint').textContent = {
-    auto:'選兩張起手時，只用這兩張開始。程式可以補牌到牌組和額外。',
-    fixed:'請先匯入或建立牌組。搜尋時不加牌、不替換卡片。',
-    reverse:'指定終場並清空起手。從候選牌組嘗試短起手，結果為預算內找到的解。'
-  }[mode];
-};
-$('buildMode').onchange();
 $('startBtn').onclick = async () => {
-  const mode = $('buildMode').value || 'auto';
-  const build = mode !== 'fixed';
-  if (mode === 'reverse' && (!goals.length || hand.length)) { $('progText').textContent = '請指定終場並移除起手卡。'; return; }
-  if (!hand.length && !goals.length && !mainDeck.length){ $('progText').textContent = '請先選擇起手、牌組或終場。'; return; }
-  if (!mainDeck.length && !extraDeck.length && !build){ $('progText').textContent = '請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
-  $('needs').textContent = '';
-  $('exploration').textContent = '';
+  if (!hand.length && !goals.length){ $('progText').textContent = '請至少選擇 1 張起手（可自動排最大終場）或 1 張終場目標。'; return; }
+  if (!mainDeck.length && !extraDeck.length && !$('autoBridge').checked){ $('progText').textContent = '未開啟自動補卡時，請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
   foundRoutes = []; selectedRoute = 0; renderRoutes();
-  $('startBtn').disabled = true;
   $('cancelBtn').hidden = false;
-  $('cancelBtn').disabled = false;
-  cancelRequested = false;
-  $('warnBox').style.display = $('autoAddedBox').style.display = 'none';
-  $('routeView').textContent = '等待第一條路線…';
-  try {
   $('progText').textContent = '已送出搜尋任務…';
   if (window.innerWidth <= 980) $('secResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  const res = await requestJSON('/api/search', {
+  const res = await fetch('/api/search', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       main_deck: mainDeck.map(c => c.code),
@@ -636,82 +562,53 @@ $('startBtn').onclick = async () => {
       exact: $('exactMode').value === '1',
       max_routes: +$('maxRoutes').value,
       max_nodes: +$('maxNodes').value,
-      require_hand: $('requireHand').checked,
-      prefer_links: $('preferLinks').value !== '0',
       md_banlist: $('mdBanlist').checked,
-      build_mode: mode,
-      auto_bridge: build,
-      templates: build && $('templates').checked,
-      ai_provider: build ? $('aiProvider').value : '',
-      ai_api_key: build && $('aiProvider').value ? $('aiKey').value.trim() : '',
+      build_mode: $('buildMode')?.value || 'auto', max_hand_size: +($('maxHandSize')?.value || 5), require_hand: $('requireHand')?.checked !== false, prefer_links: ($('preferLinks')?.value ?? '1') !== '0', templates: Boolean($('templates')?.checked), auto_bridge: ($('buildMode')?.value || 'auto') !== 'fixed' && ($('autoBridge')?.checked !== false),
+      ai_provider: $('aiProvider').value,
+      ai_api_key: $('aiKey').value.trim(),
       ai_model: ($('aiModel').value.trim() || $('aiModelPreset').value)
     })
-  });
-  if (!res.job_id) throw new Error(res.error || '無法建立任務');
+  }).then(x => x.json());
   currentJob = res.job_id;
-  let rev = -1, retries = 0;
-  while (true) {
-    let st;
-    try {
-      if (cancelRequested) {
-        await requestJSON('/api/search/' + currentJob + '/cancel', {method:'POST'});
-        cancelRequested = false;
-      }
-      st = await requestJSON('/api/search/' + currentJob + '?rev=' + rev, {cache:'no-store'});
-      retries = 0;
-    } catch (e) {
-      if (++retries > 3) throw e;
-      $('progText').textContent = '正在重新連線… ' + retries + '/3';
-      await new Promise(resolve => setTimeout(resolve, 800 * retries));
-      continue;
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    const st = await fetch('/api/search/' + currentJob).then(x => x.json());
+    $('progText').textContent = (st.done ? '搜尋完成：' : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
+        if (st.exploration && $('exploration')) {
+      const e = st.exploration;
+      if ($('needs')) $('needs').textContent = e.needs?.length ? '資源缺口／反推手段：' + e.needs.join('；') : '';
+      $('exploration').textContent = '候選卡 ' + (e.candidates || 0).toLocaleString() + ' 種 · 已測 ' + (e.tested || 0) + ' 套 · 局面回饋重組 ' + (e.replanned || 0) + ' 次 · 最高額外登場 ' + (e.max_extra || 0) + ' 次';
     }
-    const changed = st.rev == null || rev !== st.rev;
-    rev = st.rev ?? -1;
-    $('progText').textContent = (st.done ? (st.cancelled ? '已取消 · ' : st.budget_hit ? '已達搜尋上限 · ' : st.stop_reason === 'routes' ? '已達路線數 · ' : st.stop_reason === 'frontier' ? '目前候選已搜完 · ' : '搜尋完成 · ') : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
     if (st.warnings && st.warnings.length){
       $('warnBox').style.display = 'block';
       $('warnBox').innerHTML = st.warnings.map(w => '<div>⚠️ ' + esc(w) + '</div>').join('');
     } else {
       $('warnBox').style.display = 'none';
     }
-    if (st.exploration) {
-      const e = st.exploration;
-      $('needs').textContent = e.needs?.length ? '最近提出的需求（尚待驗證）　' + e.needs.join('；') : '';
-      $('exploration').textContent = '候選卡 ' + e.candidates.toLocaleString() + ' 種 · 已測 ' + e.tested + ' 套牌組 · 依局面重組 ' + e.replanned + ' 次 · 已找到最多 Link ' + (e.max_links || 0) + ' 次'
-        + (mode === 'reverse' ? ' · 已試起手 ' + (e.hand_sizes || []).join('、') + ' 張' : '');
-    }
-    if ((changed || st.done) && st.routes?.length){
+    if (st.auto_added){ renderAutoAdded(st.auto_added); }
+    if (st.routes && st.routes.length){
       foundRoutes = st.routes;
       if (selectedRoute >= foundRoutes.length) selectedRoute = 0;
       renderRoutes();
     }
     if (st.done){
-      if (!foundRoutes.length) $('routeView').textContent = st.cancelled ? '搜尋已取消' : st.error || '目前未找到路線';
-      break;
+      clearInterval(pollTimer);
+      $('cancelBtn').hidden = true;
+      if (!st.routes?.length && st.error){
+        $('routeView').innerHTML = '<p style="color:#ffc47b">' + esc(st.error) + '</p>';
+      }
     }
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  } catch (e) {
-    $('progText').textContent = '連線中斷，請重新搜尋。' + e.message;
-    if (!foundRoutes.length) $('routeView').textContent = '未取得搜尋結果';
-    if (currentJob) fetch('/api/search/' + currentJob + '/cancel', {method:'POST'}).catch(()=>{});
-  } finally {
-    currentJob = null;
-    $('startBtn').disabled = false;
-    $('cancelBtn').hidden = true;
-  }
+  }, 400);
 };
 
-$('cancelBtn').onclick = () => {
-  cancelRequested = true;
-  $('cancelBtn').disabled = true;
-  $('progText').textContent = '正在取消…';
+$('cancelBtn').onclick = async () => {
+  if (currentJob) await fetch('/api/search/' + currentJob + '/cancel', { method: 'POST' });
 };
 
 $('copyBtn').onclick = () => {
   if (!foundRoutes.length) return;
   const cur = foundRoutes[selectedRoute];
-  const txt = routeEvidence(cur) + '\n' + cur.steps.map((s, i) => (i + 1) + '. ' + s).join('\n');
+  const txt = cur.steps.map((s, i) => (i + 1) + '. ' + s).join('\n');
   navigator.clipboard?.writeText(txt);
   $('progText').textContent = '已複製目前路線步驟。';
 };
@@ -731,10 +628,10 @@ function syncAiModelOptions(){
   const custom = $('aiModel').value.trim().toLowerCase();
   if ((prov === 'gemini' && custom.startsWith('gpt-')) || (prov === 'openai' && custom.startsWith('gemini'))) $('aiModel').value = '';
 }
-try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || '';  $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
+try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
 syncAiModelOptions();
-['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value);  localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
-$('mdBanlist').addEventListener('change', () => loadPool($('filter').value.trim()));
+['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
+$('mdBanlist').addEventListener('change', () => loadPool(($('q') && $('q').value) || ''));
 checkStatus();
 renderBoxes();
 </script>

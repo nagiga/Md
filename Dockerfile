@@ -23,7 +23,6 @@ RUN mkdir -p vendor data/i18n bin \
     && (cp /tmp/ygodb/locales/zh-TW/cards.cdb data/i18n/zh_tw.cdb || true) \
     && (cp /tmp/ygodb/locales/zh-CN/cards.cdb data/i18n/zh_cn.cdb || true) \
     && (git clone --depth 1 https://github.com/ProjectIgnis/LFLists.git data/LFLists || true) \
-    && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist=md" -o data/md_banlist.json || true) \
     && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?format=master%20duel" | jq -c '[.data[] | .id, (.card_images[]?.id)] | unique' > data/md_pool.json || rm -f data/md_pool.json) \
     && rm -rf /tmp/ygodb data/CardScripts/.git data/LFLists/.git
 
@@ -44,6 +43,6 @@ COPY ocg_bridge.py md_banlist.py discovery.py construction.py solver.py server.p
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get("PORT", "8765")}/healthz', timeout=3)" || exit 1
+    CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8765\")}/healthz', timeout=3)" || exit 1
 
 CMD ["python3", "server.py"]

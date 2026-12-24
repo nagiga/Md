@@ -228,8 +228,11 @@ class TestOCGCoreSolver(unittest.TestCase):
         buf += struct.pack("<IBBBB", 73810864, 0, 4, 1, 0)
         buf += bytes([0])  # unselect_cnt=0
         dec = decode_select_unselect_card(bytes(buf), db)
-        self.assertEqual([o["resp"] for o in dec.options], [-1, bytes([1,0]), bytes([1,1])])
+        # When finishable=1 with remaining selectable cards, keep BOTH finish (-1) and extra selections (Pendulum x3 / 2+ material Link/Xyz)
+        self.assertEqual(len(dec.options), 3)
         self.assertEqual(dec.options[0]["resp"], -1)
+        self.assertEqual(dec.options[1]["resp"], bytes([1, 0]))
+        self.assertEqual(dec.options[2]["resp"], bytes([1, 1]))
         # When finishable=0, it lists distinct material choices
         payload_nf = struct.pack("<BBBBBB", 0, 0, 0, 1, 1, 2) + buf[6:]
         dec_nf = decode_select_unselect_card(payload_nf, db)
@@ -273,7 +276,7 @@ class TestOCGCoreSolver(unittest.TestCase):
             def __init__(self):
                 self.calls = 0
                 self.msgs = [
-                    bytes([MSG_SELECT_PLACE, 0, 1]) + struct.pack("<I", 0xfffffffe),
+                    bytes([MSG_SELECT_PLACE, 0, 1]) + struct.pack("<I", 0),
                     bytes([MSG_SELECT_IDLECMD, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 ]
             def process(self, ptr):

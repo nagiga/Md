@@ -1,8 +1,8 @@
 """
 md_banlist.py — Master Duel Released Card Pool & Forbidden/Limited List filter.
-Reads live downloaded Master Duel pool (data/md_pool.json) and banlist
-(data/md_banlist.json or lflist.conf), excluding unreleased OCG/TCG cards
-and MD-forbidden cards when MD rules are enabled.
+Reads live downloaded Master Duel pool (data/md_pool.json) and newest banlist
+(data/md_banlist.json or ProjectIgnis/LFLists/*.lflist.conf), excluding unreleased
+OCG/TCG cards and MD-forbidden cards when MD rules are enabled.
 """
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
-# Verified safety fallback of prominent MD-forbidden cards if offline / download skipped
 FALLBACK_MD_FORBIDDEN: Set[int] = {
     27552504,  # 永遠的淑女 貝阿特麗切
     50588353,  # 水晶機巧-繼承玻纖
@@ -24,20 +23,21 @@ FALLBACK_MD_FORBIDDEN: Set[int] = {
 
 class MDBanlist:
     def __init__(self, base_dir: Path):
-        self.base_dir = base_dir
+        self.base_dir = Path(base_dir)
         self.limits: Dict[int, int] = {}  # code -> 0 (Forbidden), 1 (Limited), 2 (Semi)
-        self.md_released: Set[int] = set()  # non-empty when data/md_pool.json is loaded
+        self.md_released: Set[int] = set()
         self.source: str = "baseline"
         self._load()
 
     def _load(self) -> None:
-        # 0. Load Master Duel released card pool (data/md_pool.json)
         pool_path = self.base_dir / "data" / "md_pool.json"
         if pool_path.is_file():
             try:
                 raw = json.loads(pool_path.read_text(encoding="utf-8"))
                 if isinstance(raw, list) and len(raw) > 500:
-                    self.md_released = {int(x) for x in raw if isinstance(x, int) or (isinstance(x, str) and x.isdigit())}
+                    self.md_released = {
+                        int(x) for x in raw if isinstance(x, int) or (isinstance(x, str) and x.isdigit())
+                    }
                 elif isinstance(raw, dict) and isinstance(raw.get("data"), list):
                     ids: Set[int] = set()
                     for c in raw["data"]:
@@ -51,7 +51,6 @@ class MDBanlist:
             except Exception:
                 pass
 
-        # 1. Try YGOPRODeck live JSON (data/md_banlist.json)
         json_path = self.base_dir / "data" / "md_banlist.json"
         if json_path.is_file():
             try:
@@ -71,19 +70,24 @@ class MDBanlist:
             except Exception:
                 pass
 
-        # 2. Try ProjectIgnis/LFLists (*.lflist.conf), preferring Master Duel then OCG
+        # Pick the NEWEST matching MD (or OCG) .lflist.conf file (sorted[-1], not [0])
         lf_dir = self.base_dir / "data" / "LFLists"
         if lf_dir.is_dir():
             cands = sorted(glob.glob(str(lf_dir / "*.lflist.conf")))
-            md_files = [p for p in cands if "md" in os.path.basename(p).lower() or "master" in os.path.basename(p).lower()]
-            ocg_files = [p for p in cands if "ocg" in os.path.basename(p).lower() and "tcg" not in os.path.basename(p).lower()]
-            pick = md_files[0] if md_files else (ocg_files[0] if (not self.limits and ocg_files) else None)
+            md_files = [
+                p for p in cands
+                if "md" in os.path.basename(p).lower() or "master" in os.path.basename(p).lower()
+            ]
+            ocg_files = [
+                p for p in cands
+                if "ocg" in os.path.basename(p).lower() and "tcg" not in os.path.basename(p).lower()
+            ]
+            pick = md_files[-1] if md_files else (ocg_files[-1] if (not self.limits and ocg_files) else None)
             if pick:
                 parsed = self._parse_lflist(Path(pick))
                 if parsed > 20:
                     self.source = f"{os.path.basename(pick)} ({parsed} entries)"
 
-        # 3. Always ensure verified MD-forbidden fallback entries stay 0
         for cid in FALLBACK_MD_FORBIDDEN:
             self.limits.setdefault(cid, 0)
 
@@ -114,7 +118,6 @@ class MDBanlist:
         return parsed
 
     def is_released(self, code: int) -> bool:
-        """Returns True if the card is released in Master Duel (or if pool file not loaded)."""
         if not self.md_released:
             return True
         return code in self.md_released
@@ -128,7 +131,6 @@ class MDBanlist:
         return self.limit_of(code) > 0
 
     def filter_deck(self, codes: List[int]) -> Tuple[List[int], List[int]]:
-        """Enforces MD released pool + 0/1/2/3 copy limits. Returns (legal_codes, removed_codes)."""
         kept: List[int] = []
         removed: List[int] = []
         counts: Dict[int, int] = {}

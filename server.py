@@ -1,5 +1,5 @@
 """
-server.py — Zero-dependency HTTP server for MD OCGCore Multi-Route Solver.
+server.py — Zero-dependency HTTP server for MD OCGCore Multi-Route Solver (v5.1).
 Local:  python3 server.py  -> open http://localhost:8765
 Cloud:  HOST=0.0.0.0 PORT=8765 python3 server.py
 """
@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ocg_bridge import OCGCoreRuntime, parse_ydk
 from solver import SearchConfig, search_all_routes
 
-APP_VERSION = "v5.0-20261224"
+APP_VERSION = "v5.1-20261224"
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME = OCGCoreRuntime(str(BASE_DIR))
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -34,7 +34,6 @@ def _prune_old_jobs() -> None:
             break
         JOBS_ORDER.remove(oldest)
         JOBS.pop(oldest)
-
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -64,7 +63,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self._send_html(BASE_DIR / "index.html" if (BASE_DIR / "index.html").exists() else BASE_DIR / "web" / "index.html")
         if u.path == "/api/status":
-            st = RUNTIME.status(); st["version"] = APP_VERSION; return self._send_json(200, st)
+            st = RUNTIME.status()
+            st["version"] = APP_VERSION
+            return self._send_json(200, st)
         if u.path == "/api/cards":
             qs = parse_qs(u.query)
             q = qs.get("q", [""])[0]
@@ -100,6 +101,7 @@ class Handler(BaseHTTPRequestHandler):
             cancel_flag = threading.Event()
             cfg = SearchConfig(
                 build_mode=str(body.get("build_mode", "auto")),
+                max_hand_size=int(body.get("max_hand_size", 5) or 5),
                 main_deck=[int(x) for x in body.get("main_deck", [])],
                 extra_deck=[int(x) for x in body.get("extra_deck", [])],
                 hand_codes=[int(x) for x in body.get("hand_codes", [])],

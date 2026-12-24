@@ -624,6 +624,14 @@ class OpenIndex:
         "empty": r"if you control no monsters|自己場上沒有怪獸",
         "tribute": r"tribute [^.;]+;|解放.{0,16}發動",
         "discard": r"discard [^.;]+;|捨棄|丟棄",
+        "fusion": r"fusion summon|融合召喚|融合召唤",
+        "ritual": r"ritual summon|儀式召喚|仪式召唤",
+        "hopt": r'you can only (?:use|activate|special summon) [^.;]{0,60}"[^"]+"[^.;]{0,30}once per turn|這個卡名的.{0,20}1回合只能(?:使用|發動|特殊召喚)1次|这个卡名的.{0,20}1回合只能(?:使用|发动|特殊召唤)1次',
+        "any_mill": r"send 1 (?:card|monster) from your deck to the gy",
+        "any_revive": r"special summon 1 (?:monster|non-link monster) from (?:your |either )?gy",
+        "same_trait_ss": r"same (?:type|attribute)[^.;]{0,45}from your (?:hand, )?deck|from your (?:hand, )?deck[^.;]{0,45}same (?:type|attribute)",
+        "give_opp": r"special summon [^.;]{0,60}to your opponent's (?:field|zone)",
+        "disrupt": r"quick effect.{0,120}(?:negate|destroy|banish|return|send)|during either player's turn.{0,80}(?:negate|destroy|banish)",
         "lock": r"cannot special summon|you can only special summon|只能特殊召喚",
     }
 
@@ -633,7 +641,8 @@ class OpenIndex:
         self.by_name, self.by_set, self.links = (defaultdict(set) for _ in range(3))
         self.targets, self.sources = defaultdict(set), defaultdict(set)
         self.tags, self.material, self.cards = {}, {}, []
-        patterns = {k: re.compile(v) for k, v in self._tags.items()}
+        self.lock_race, self.lock_attr, self.lock_whole_turn = {}, {}, set()
+        patterns = {k: re.compile(v, re.S) for k, v in self._tags.items()}
         for code, c in db.cards.items():
             if c.ctype & (0x4000 | 0x8000000):
                 continue
@@ -645,18 +654,31 @@ class OpenIndex:
                 self.by_set[sc].add(code)
             desc = (c.desc or "").lower()
             self.tags[code] = {k for k, pat in patterns.items() if pat.search(desc)}
+            if "lock" in self.tags[code]:
+                m_lock = re.search(r"(?:cannot special summon|can only special summon)[^.;]{0,70}except ([a-z\- ]+?) monsters", desc)
+                if m_lock:
+                    lt = m_lock.group(1)
+                    l_races = {1 << i for i, rname in enumerate(self._races) if rname in lt}
+                    l_attrs = {1 << i for i, aname in enumerate(self._attrs) if aname in lt}
+                    if l_races:
+                        self.lock_race[code] = l_races
+                    if l_attrs:
+                        self.lock_attr[code] = l_attrs
+                    if re.search(r"the turn you activate|發動的回合|发动的回合", desc) and not re.search(r"for the rest of this turn|回合結束前|回合结束前", desc):
+                        self.lock_whole_turn.add(code)
             if c.is_extra:
                 line = desc.split("\n", 1)[0].split(".", 1)[0]
                 tokens = set(re.findall(r"[a-z]+(?:-[a-z]+)*", line))
+                is_generic_synchro = bool(c.ctype & 0x2000) and ("tuner" in tokens) and ("non-tuner" in tokens)
+                is_generic_other = bool(re.search(r"\b[1-4]\+? (?:effect |non-link |non-tuner )?monsters?\b", line))
                 self.material[code] = (
                     {int(a or b) for a, b in self._levels.findall(line)},
                     {1 << i for i, race in enumerate(self._races) if race in tokens or
                      (" " in race and race in line)},
                     {1 << i for i, attr in enumerate(self._attrs) if attr in tokens},
-                    bool(re.search(r"\b[1-4]\+? (?:effect |non-link )?monsters?\b", line)),
+                    is_generic_other or is_generic_synchro,
                 )
-        # A quoted family name may refer to several different setcodes.
-        # Index only the trigrams actually requested by unresolved family names.
+        # Index unresolved quoted family names; cap at 80 instead of wiping large archetypes to empty!
         terms = {}
         requests = defaultdict(set)
         for code in self.cards:
@@ -666,13 +688,12 @@ class OpenIndex:
                     requests[phrase[:3]].add(phrase)
         for name, codes in self.by_name.items():
             for j in range(len(name) - 2):
-                for term in requests.get(name[j:j+3], ()):
+                for term in requests.get(name[j:j + 3], ()):
                     matches = terms.setdefault(term, set())
-                    if len(matches) <= 80 and term in name:
-                        matches.update(codes)
-        for term in list(terms):
-            if len(terms[term]) > 80:
-                terms[term] = set()
+                    if len(matches) < 80 and term in name:
+                        for c_id in codes:
+                            if len(matches) < 80:
+                                matches.add(c_id)
         for code in self.cards:
             for name in self._quotes.findall(db.cards[code].desc or ""):
                 term = CardDB._norm(name)
@@ -698,15 +719,50 @@ class OpenIndex:
                 weights[other] = 90
         return weights
 
-    def material_score(self, extra, monster):
+    def material_score(self, extra, monster, has_tuner=True, has_fusion=True):
         if not monster.ctype & 1 or extra.code not in self.material:
             return 0
         levels, races, attrs, generic = self.material[extra.code]
         level = monster.level if not monster.ctype & (0x800000 | 0x4000000) else 0
-        if extra.ctype & 0x800000 and level and level == extra.level:
-            return 29
-        return (19 * (level in levels) + 18 * (monster.race in races)
-                + 14 * (monster.attribute in attrs) + 5 * generic)
+        # Synchro strictly requires a Tuner in the active pool (or this monster is a Tuner)
+        if extra.ctype & 0x2000:
+            if not has_tuner and not (monster.ctype & 0x1000):
+                return 0
+            synchro_bonus = 0
+            if generic and level and level < extra.level:
+                synchro_bonus = 24 if (monster.ctype & 0x1000) else 14
+            return (
+                19 * (level in levels)
+                + 18 * (monster.race in races)
+                + 14 * (monster.attribute in attrs)
+                + 5 * generic
+                + synchro_bonus
+            )
+        # Xyz requires matching Level
+        if extra.ctype & 0x800000:
+            if level and level == extra.level:
+                return 30 + 12 * (monster.race in races) + 10 * (monster.attribute in attrs)
+            return 0
+        # Fusion requires a Fusion mechanism unless directly linked by archetype/name
+        if extra.ctype & 0x40:
+            if not has_fusion:
+                return 0
+            return 16 * (monster.race in races) + 12 * (monster.attribute in attrs) + 10 * generic
+        # Link: reward summonable stepping-stone Links (Link-1/2/3)
+        step_bonus = 0
+        if extra.ctype & 0x4000000:
+            if (not races or monster.race in races) and (not attrs or monster.attribute in attrs):
+                if extra.level <= 2:
+                    step_bonus = 18 if (self.tags.get(extra.code, set()) & {"extend", "search", "mill", "revive", "fusion"}) else 10
+                elif extra.level == 3:
+                    step_bonus = 8
+        return (
+            19 * (level in levels)
+            + 18 * (monster.race in races)
+            + 14 * (monster.attribute in attrs)
+            + 6 * generic
+            + step_bonus
+        )
 
 
 class OpenPlanner:
@@ -715,7 +771,9 @@ class OpenPlanner:
         self.i, self.ban = index, banlist
         self.main, self.extra = list(main), list(extra)
         self.start = list(dict.fromkeys((hand or main) + grave))
+        from collections import Counter
         self.goals = list(dict.fromkeys(goals))
+        self.goal_counts = Counter(goals)
         self.backward = index.neighbors(self.goals)
         self.seen = set()
         self.exposures = {}
@@ -736,12 +794,18 @@ class OpenPlanner:
     def rank(self, focus, grave, cancelled):
         i = self.i
         forward = i.neighbors(focus)
-        # Look one reference beyond direct targets, in both directions.
         near = set()
         for code in sorted(set(forward) | set(self.backward)):
             near.update(i.links.get(code, ()))
         active = [i.db.get(c) for c in set(focus) if i.db.get(c)]
         effects = set().union(*(i.tags.get(c, set()) for c in focus))
+        has_tuner = any(m.ctype & 0x1000 for m in active) or any(
+            (cm := i.db.get(fc)) and (cm.ctype & 0x1000) and not cm.is_extra
+            for fc, w in forward.items() if w >= 36
+        )
+        has_fusion = ("fusion" in effects) or any(
+            "fusion" in i.tags.get(fc, ()) for fc, w in forward.items() if w >= 36
+        )
         scores = []
         for idx, code in enumerate(i.cards):
             if idx % 256 == 0 and cancelled():
@@ -754,7 +818,7 @@ class OpenPlanner:
             score = left + right + 60 * bool(left and right) + 24 * (code in near)
             score += self.reverse_material.get(code, 0)
             if c.is_extra:
-                score += max((i.material_score(c, m) for m in active), default=0)
+                score += max((i.material_score(c, m, has_tuner=has_tuner, has_fusion=has_fusion) for m in active), default=0)
             if ("mill" in effects or "discard" in effects) and "trigger" in tags:
                 score += 18
             if ("trigger" in effects or "revive" in effects) and "mill" in tags:
@@ -767,9 +831,18 @@ class OpenPlanner:
                 score -= 6
             if "tribute" in tags and len(active) < 2:
                 score -= 4
-            if score <= 0 and not tags.intersection({"extend", "search", "mill", "revive"}):
+            if score <= 0 and not tags.intersection({"extend", "search", "mill", "revive", "fusion", "ritual"}):
                 continue
-            score += 6 * len(tags & {"extend", "search", "revive"}) - 4 * ("lock" in tags)
+            # Prioritize combo-enabling effects (Fusion/Ritual/Extender/Searcher/Miller) over passive cards
+            score += (
+                28 * ("fusion" in tags)
+                + 24 * ("ritual" in tags)
+                + 16 * ("extend" in tags)
+                + 14 * ("search" in tags)
+                + 10 * ("mill" in tags)
+                + 10 * ("revive" in tags)
+                - 4 * ("lock" in tags)
+            )
             self.considered.add(code)
             scores.append((score, code))
         return scores
@@ -780,19 +853,14 @@ class OpenPlanner:
         for _ in range(variants):
             if cancelled():
                 break
-            # Retain the user's cards and observed bridge cards. Rotate lower
-            # ranked candidates so the same generic links don't fill every deck.
             ranked = sorted(scores, key=lambda x: (
                 -x[0] + min(65, self.exposures.get(x[1], 0) * 22),
                 (x[1] * 2654435761 + self.generations * 987654321) % 4294967296))
-            # Mix summon mechanics before filling the remaining slots. Without
-            # this pass, a single level match can crowd out all Link monsters.
             diverse = []
             mechanics = set()
             for score, code in ranked:
                 card = self.i.db.get(code)
                 kind = card.ctype & (0x40 | 0x2000 | 0x800000 | 0x4000000)
-                # Reserve different Link ratings instead of ten near-identical Link-2s.
                 if kind == 0x4000000:
                     kind = (kind, card.level)
                 if kind and kind not in mechanics and score > 0:
@@ -800,7 +868,7 @@ class OpenPlanner:
                     mechanics.add(kind)
             main, extra = self.main.copy(), self.extra.copy()
             used = set(main + extra)
-            main_limit = min(60, len(main) + len(keep) + 6 + 2*self.generations)
+            main_limit = min(60, len(main) + len(keep) + 6 + 2 * self.generations)
             extra_limit = 15
             for code in list(keep) + diverse + [c for _, c in ranked]:
                 if code in used or code not in self.i.tags or (self.ban and not self.ban.is_legal(code)):
