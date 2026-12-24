@@ -527,7 +527,7 @@ def search_all_routes(
 
     # In max_board_mode with unlimited nodes, default cap per package slice so rounds stay responsive
     round_num = 0
-    base_slice = 8000 if len(states) > 1 else (15000 if max_board_mode and cfg.max_nodes == 0 else 0)
+    base_slice = 1500 if len(states) > 1 else (15000 if max_board_mode and cfg.max_nodes == 0 else 0)
     while any(st.heap for st in states):
         if is_cancelled():
             break

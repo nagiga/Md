@@ -103,7 +103,12 @@ MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168, 82135803]  # 閉�
 MD_GRAVE_ROLLBACK_MAIN = [6351147, 81439173, 35726888, 83764718]
 MD_SKY_GOD_MAIN = [59094601]
 MD_SPRIGHT_MAIN = [13533678, 76145142, 76145933]  # 衛星閃靈·噴流靈, 藍靈, 紅靈 (auto-checked against db/banlist)
-MD_RANK2_LINK_EXTRA = [54498517, 66011101, 65741786, 29301450, 24269961, 86066372, 98127546]  # 巨大噴流, 杜加雷斯, I:P, S:P, 破械神王閻摩, 訪問碼語者, 冥神
+MD_LINK1_BRIDGES = [60303245, 34755994, 41999284, 94259633]  # 獨角兔, 聖魔之少女阿耳忒彌斯, 連接栗子球, 納祭之魔阿尼瑪
+MD_RANK2_LINK_EXTRA = [54498517, 66011101, 65741786, 29301450, 24269961, 86066372, 98127546]
+MD_SELENE_MAIN = [72270339, 983995, 75014062, 14824019]  # 黑魔女, 召喚僧, 魔導書庫, 魔導書士
+MD_SELENE_EXTRA = [34755994, 45819647, 86066372, 9839945, 73309655, 65741786, 29301450]  # 阿耳忒彌斯, 神聖魔皇后塞勒涅, 訪問碼語者, 靈使Link-2, I:P, S:P
+MD_UNCHAINED_MAIN = [67680512, 29477860, 8728498]  # 破械神 沙巴拉, 雙極, 唱導
+MD_UNCHAINED_EXTRA = [24269961, 65741786, 29301450, 98127546, 86066372]  # 破械神王閻摩, I:P, S:P, 冥神, 訪問碼語者  # 巨大噴流, 杜加雷斯, I:P, S:P, 破械神王閻摩, 訪問碼語者, 冥神
 
 
 def _make_package(
@@ -144,7 +149,7 @@ def _make_package(
                 extra_cnt[code] = extra_cnt.get(code, 0) + 1
                 added_e.append(code)
         else:
-            if main_cnt.get(code, 0) < min(1, lim) and len(new_main) < 60:
+            if main_cnt.get(code, 0) < min(2, lim) and len(new_main) < 60:
                 new_main.append(code)
                 main_cnt[code] = main_cnt.get(code, 0) + 1
                 added_m.append(code)
@@ -259,55 +264,104 @@ def generate_graph_packages(
             if not banlist or banlist.is_legal(cid):
                 race_extra.append(cid)
 
+    # Axis 1: Full Archetype + Cross-Engine Hybrid (Archetype + Fiendsmith + Spright + Link-4 Bosses)
     packages.append(_make_package(
-        name="方案 A：本家字段＋同星數/種族圖譜軸",
-        strategy="effect_graph_archetype",
+        name="軸 1：本家＋刻魔＋衛星閃靈全聯動軸",
+        strategy="axis_hybrid_full",
         card_db=card_db,
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:14] + (MD_SPRIGHT_MAIN if 2 in starter_levels else []),
-        cand_extra=arch_e[:8] + MD_FIENDSMITH_EXTRA[:3] + MD_RANK2_LINK_EXTRA[:5] + rank_extra[:2],
-        rationale="依起手與終場字段、星數及種族從 MD 合法全卡池自動擷取本家與泛用額外橋梁。",
+        cand_main=arch_m[:10] + MD_FIENDSMITH_MAIN + MD_SPRIGHT_MAIN,
+        cand_extra=arch_e[:6] + MD_FIENDSMITH_EXTRA + MD_RANK2_LINK_EXTRA[:5] + MD_LINK1_BRIDGES[:2],
+        rationale="同時串聯本家、刻魔與衛星閃靈三大引擎，追求多隻額外大怪最大終場。",
     ))
 
-    # Package 2: Graveyard Mill + Revive / Transaction Rollback Bridge (MD-legal only!)
+    # Axis 2: Pure Archetype + Rank/Race Extra Deck
+    packages.append(_make_package(
+        name="軸 2：本家核心＋同星數／種族額外軸",
+        strategy="axis_archetype_core",
+        card_db=card_db,
+        banlist=banlist,
+        base_main=base_main,
+        base_extra=base_extra,
+        cand_main=arch_m[:14],
+        cand_extra=arch_e[:10] + MD_LINK1_BRIDGES[:2] + rank_extra[:3] + race_extra[:3],
+        rationale="以本家跨字段完整主／額外搭配同星數超量與同種族額外。",
+    ))
+
+    # Axis 3: Fiendsmith (刻魔) Axis
+    packages.append(_make_package(
+        name="軸 3：刻魔（閉鎖天之月→鎮魂棺→大聖棺→震怒之日）",
+        strategy="axis_fiendsmith",
+        card_db=card_db,
+        banlist=banlist,
+        base_main=base_main,
+        base_extra=base_extra,
+        cand_main=arch_m[:8] + MD_FIENDSMITH_MAIN,
+        cand_extra=MD_FIENDSMITH_EXTRA + arch_e[:5] + MD_RANK2_LINK_EXTRA[:5],
+        rationale="任意 2 怪進閉鎖天之月轉刻魔軸，產出震怒之日／落淚之日／I:P／S:P。",
+    ))
+
+    # Axis 4: Spright / Rank-2 Axis
+    packages.append(_make_package(
+        name="軸 4：衛星閃靈＋Rank 2 展開軸",
+        strategy="axis_spright_rank2",
+        card_db=card_db,
+        banlist=banlist,
+        base_main=base_main,
+        base_extra=base_extra,
+        cand_main=arch_m[:8] + MD_SPRIGHT_MAIN,
+        cand_extra=[54498517] + arch_e[:6] + MD_RANK2_LINK_EXTRA + rank_extra[:3],
+        rationale="以巨大噴流衛星閃靈與閃靈本家補點連續特召並堆疊多隻額外。",
+    ))
+
+    # Axis 5: Spellcaster / Selene (神聖魔皇后) / Link-4 Climb Axis
+    packages.append(_make_package(
+        name="軸 5：魔法使／神聖魔皇后塞勒涅＋訪問碼語者軸",
+        strategy="axis_selene_spellcaster",
+        card_db=card_db,
+        banlist=banlist,
+        base_main=base_main,
+        base_extra=base_extra,
+        cand_main=arch_m[:8] + MD_SELENE_MAIN,
+        cand_extra=MD_SELENE_EXTRA + arch_e[:4] + MD_LINK1_BRIDGES,
+        rationale="透過阿耳忒彌斯／靈使進神聖魔皇后塞勒涅蘇生魔法使並攀升 Link-4。",
+    ))
+
+    # Axis 6: Unchained (破械) / Fiend Link Axis
+    packages.append(_make_package(
+        name="軸 6：破械神王閻摩＋惡魔／泛用 Link 攀升軸",
+        strategy="axis_unchained_link",
+        card_db=card_db,
+        banlist=banlist,
+        base_main=base_main,
+        base_extra=base_extra,
+        cand_main=arch_m[:8] + MD_UNCHAINED_MAIN,
+        cand_extra=MD_UNCHAINED_EXTRA + arch_e[:5] + graph.generic_links[:4],
+        rationale="透過破械神王閻摩、I:P、S:P 與冥神探索多段破壞與 Link 干擾終場。",
+    ))
+
+    # Axis 7: Graveyard Mill + Transaction Rollback / Revive Axis (MD-legal)
     mill_revive_m: List[int] = list(arch_m[:8])
     if has_slifer:
         mill_revive_m.extend(MD_SKY_GOD_MAIN)
     mill_revive_m.extend(MD_GRAVE_ROLLBACK_MAIN)
     mill_revive_m.extend(MD_FIENDSMITH_MAIN)
-    # Also dynamically pull top MD-legal millers/revivers from Effect Graph
     for cid in graph.mill_trap[:3] + graph.mill_monster[:3] + graph.revive_gy[:3]:
         if cid not in mill_revive_m:
             mill_revive_m.append(cid)
-
-    mill_revive_e = arch_e[:4] + MD_FIENDSMITH_EXTRA + MD_RANK2_LINK_EXTRA
     packages.append(_make_package(
-        name="方案 B：墓地堆墓＋回滾／蘇生軸（MD 合法）",
-        strategy="effect_graph_grave_rollback",
+        name="軸 7：墓地堆墓＋事務回滾／蘇生軸（MD 合法）",
+        strategy="axis_grave_rollback",
         card_db=card_db,
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
         cand_main=mill_revive_m,
-        cand_extra=mill_revive_e,
-        rationale="針對高星／主牌終場自動組合 MD 合法堆墓、事務回滾、刻魔與杜加雷斯蘇生橋梁（自動排除 MD 禁卡）。",
+        cand_extra=arch_e[:5] + MD_FIENDSMITH_EXTRA + MD_RANK2_LINK_EXTRA,
+        rationale="組合 MD 合法堆墓、事務回滾、刻魔與杜加雷斯蘇生橋梁探索特殊終場。",
     ))
-
-    # Package 3: Generic Link Climb + Broad Graph Revivers
-    if has_high_main_goal or not goal_codes or len(base_extra) < 8:
-        packages.append(_make_package(
-            name="方案 C：泛用 Link 攀升＋墓地蘇生圖譜軸",
-            strategy="effect_graph_link_climb",
-            card_db=card_db,
-            banlist=banlist,
-            base_main=base_main,
-            base_extra=base_extra,
-            cand_main=arch_m[:8] + (MD_SKY_GOD_MAIN if has_slifer else []) + MD_GRAVE_ROLLBACK_MAIN,
-            cand_extra=arch_e[:4] + MD_RANK2_LINK_EXTRA[:5] + graph.generic_links[:6],
-            rationale="以泛用連結怪獸與全卡池蘇生／堆墓卡探索非本家展開路線。",
-        ))
 
     return packages
 
@@ -364,7 +418,7 @@ def generate_ai_packages(
                 mname = mname.replace("models/", "")
                 u = f"https://generativelanguage.googleapis.com/v1beta/models/{mname}:generateContent?key={ai_api_key}"
                 rq = urllib.request.Request(u, data=payload_bytes, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(rq, timeout=15) as rp:
+                with urllib.request.urlopen(rq, timeout=40) as rp:
                     return json.loads(rp.read().decode("utf-8"))
 
             try:
@@ -408,7 +462,7 @@ def generate_ai_packages(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=40) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             text = data["choices"][0]["message"]["content"]
         else:

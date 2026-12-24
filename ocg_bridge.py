@@ -888,6 +888,7 @@ class DuelSession:
             raw = buf.raw[:mlen]
             pos = 0
             last_decision: Optional[DecisionPoint] = None
+            auto_handled = False
             while pos < mlen:
                 mtype = raw[pos]
                 payload = raw[pos + 1:]
@@ -908,6 +909,7 @@ class DuelSession:
                     if dec_c.player == 0 and len(dec_c.options) == 1:
                         # Auto-resolve when only 1 choice exists (e.g. forced single trigger or nothing to chain)
                         self.send_response(dec_c.options[0])
+                        auto_handled = True
                         last_decision = None
                         pos = mlen
                         break
@@ -920,6 +922,7 @@ class DuelSession:
                     dec_o = decode_option(payload)
                     if len(dec_o.options) == 1:
                         self.send_response(dec_o.options[0])
+                        auto_handled = True
                         last_decision = None
                         pos = mlen
                         break
@@ -929,6 +932,7 @@ class DuelSession:
                     # Auto-pick Face-Up Attack (or first legal position) to avoid 2x branching per summon
                     dec_p = decode_position(payload, self.rt.card_db)
                     self.send_response(dec_p.options[0])
+                    auto_handled = True
                     last_decision = None
                     pos = mlen
                     break
@@ -936,6 +940,7 @@ class DuelSession:
                     # Auto-pick first legal open zone (handles EMZ #5/#6 automatically) to avoid 2x branching per summon
                     dec_pl = decode_place(payload)
                     self.send_response(dec_pl.options[0])
+                    auto_handled = True
                     last_decision = None
                     pos = mlen
                     break
@@ -946,7 +951,7 @@ class DuelSession:
                     pos += skip
                     continue
                 break
-            if last_decision is None and (res & 0x10000):
+            if last_decision is None and not auto_handled and (res & 0x10000):
                 # Fallback for any rare unhandled waiting prompt so the duel does not stall
                 self.send_response({"resp_type": "int", "resp": -1})
                 continue
