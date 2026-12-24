@@ -123,5 +123,19 @@ class TestOCGCoreSolver(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_trilingual_search(self):
+        db = FakeCardDB()
+        db.cards[10000020] = CardMeta(
+            10000020,
+            "奧西里斯之天空龍",
+            "",
+            name_zh="奧西里斯之天空龍",
+            name_ja="オシリスの天空竜",
+            name_en="Slifer the Sky Dragon",
+        )
+        for q in ("天空龍", "オシリス", "slifer", "10000020"):
+            hits = db.search(q)
+            self.assertTrue(any(h["code"] == 10000020 for h in hits), f"query failed: {q}")
+
 if __name__ == "__main__":
     unittest.main()

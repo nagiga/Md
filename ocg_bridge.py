@@ -90,6 +90,10 @@ class CardMeta:
     lscale: int = 0
     rscale: int = 0
     link_marker: int = 0
+    name_zh: str = ""
+    name_ja: str = ""
+    name_en: str = ""
+    search_blob: str = ""
 
     @property
     def is_extra(self) -> bool:
@@ -145,12 +149,86 @@ class CardDB:
         c = self.cards.get(code)
         return c.name if c else str(code)
 
-    def search(self, query: str, limit: int = 50) -> List[Dict[str, Any]]:
-        q = query.strip().lower()
+    @staticmethod
+    def _norm(s: str) -> str:
+        return (
+            s.lower()
+            .replace("　", " ")
+            .replace("☆", "")
+            .replace("★", "")
+            .replace("・", "")
+            .replace("·", "")
+            .replace("－", "-")
+        )
+
+    def _rebuild_search_blob(self, c: CardMeta, extra_alias: str = "") -> None:
+        parts = [c.name, c.name_zh, c.name_ja, c.name_en, extra_alias, str(c.code)]
+        c.search_blob = self._norm(" ".join(p for p in parts if p))
+
+    def load_i18n_dir(self, i18n_dir: Path) -> None:
+        if not i18n_dir.is_dir():
+            for c in self.cards.values():
+                if not c.name_en:
+                    c.name_en = c.name
+                self._rebuild_search_blob(c)
+            return
+
+        cc = None
+        try:
+            from opencc import OpenCC
+            cc = OpenCC("s2twp")
+        except Exception:
+            cc = None
+
+        def read_names(cdb_path: Path) -> Dict[int, str]:
+            if not cdb_path.is_file():
+                return {}
+            out: Dict[int, str] = {}
+            conn = sqlite3.connect(str(cdb_path))
+            try:
+                for cid, cname in conn.execute("SELECT id, name FROM texts"):
+                    if cname:
+                        out[int(cid)] = str(cname)
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+            return out
+
+        en_map = read_names(i18n_dir / "en.cdb")
+        ja_map = read_names(i18n_dir / "ja.cdb")
+        tw_map = read_names(i18n_dir / "zh_tw.cdb")
+        cn_map = read_names(i18n_dir / "zh_cn.cdb")
+
+        for cid, c in self.cards.items():
+            c.name_en = en_map.get(cid, c.name_en or c.name)
+            c.name_ja = ja_map.get(cid, c.name_ja)
+            raw_cn = cn_map.get(cid, "")
+            if cid in tw_map:
+                c.name_zh = tw_map[cid]
+            elif raw_cn:
+                c.name_zh = cc.convert(raw_cn) if cc else raw_cn
+            if c.name_zh:
+                c.name = c.name_zh
+            elif c.name_ja:
+                c.name = c.name_ja
+            self._rebuild_search_blob(c, extra_alias=raw_cn)
+
+    def search(self, query: str, limit: int = 60) -> List[Dict[str, Any]]:
+        q_norm = self._norm(query.strip())
+        tokens = [t for t in q_norm.split() if t]
         out = []
         for c in self.cards.values():
-            if not q or q in c.name.lower() or q == str(c.code):
-                out.append({"code": c.code, "name": c.name, "extra": c.is_extra, "level": c.level})
+            blob = c.search_blob or self._norm(f"{c.name} {c.name_zh} {c.name_ja} {c.name_en} {c.code}")
+            if not tokens or all(t in blob for t in tokens):
+                subs = [x for x in (c.name_ja, c.name_en) if x and x != c.name]
+                out.append({
+                    "code": c.code,
+                    "name": c.name,
+                    "sub": " / ".join(subs),
+                    "extra": c.is_extra,
+                    "level": c.level,
+                })
                 if len(out) >= limit:
                     break
         return out
@@ -364,6 +442,7 @@ class OCGCoreRuntime:
         self.script_dirs = self._find_script_dirs()
         self.cdb_paths = self._find_cdbs()
         self.card_db = CardDB(self.cdb_paths)
+        self.card_db.load_i18n_dir(self.base_dir / "data" / "i18n")
         self.lib: Optional[ctypes.CDLL] = None
         self._script_buffers: List[ctypes.Array] = []
         self._cb_refs: List[Any] = []

@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY CMakeLists.txt ./
 
-RUN mkdir -p vendor data bin \
+RUN mkdir -p vendor data/i18n bin \
     && git clone --depth 1 https://github.com/Fluorohydride/ygopro-core.git vendor/ygopro-core \
     && curl -fsSL https://www.lua.org/ftp/lua-5.3.6.tar.gz | tar -xz -C vendor \
     && mv vendor/lua-5.3.6 vendor/lua \
@@ -17,7 +17,12 @@ RUN mkdir -p vendor data bin \
     && cmake --build build --parallel \
     && git clone --depth 1 https://github.com/Fluorohydride/ygopro-scripts.git data/CardScripts \
     && git clone --depth 1 https://github.com/ProjectIgnis/BabelCDB.git data/BabelCDB \
-    && rm -rf data/CardScripts/.git data/BabelCDB/.git
+    && git clone --depth 1 https://github.com/mycard/ygopro-database.git /tmp/ygodb \
+    && (cp /tmp/ygodb/locales/en-US/cards.cdb data/i18n/en.cdb || true) \
+    && (cp /tmp/ygodb/locales/ja-JP/cards.cdb data/i18n/ja.cdb || true) \
+    && (cp /tmp/ygodb/locales/zh-TW/cards.cdb data/i18n/zh_tw.cdb || true) \
+    && (cp /tmp/ygodb/locales/zh-CN/cards.cdb data/i18n/zh_cn.cdb || true) \
+    && rm -rf /tmp/ygodb data/CardScripts/.git data/BabelCDB/.git
 
 FROM python:3.12-slim-bookworm
 
@@ -27,6 +32,8 @@ ENV HOST=0.0.0.0 \
 
 WORKDIR /app
 
+RUN pip install --no-cache-dir opencc-python-reimplemented
+
 COPY --from=builder /src/bin ./bin
 COPY --from=builder /src/data ./data
 COPY ocg_bridge.py solver.py server.py index.html ./
@@ -34,6 +41,6 @@ COPY ocg_bridge.py solver.py server.py index.html ./
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8765\")}/healthz', timeout=3)" || exit 1
+    CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get("PORT", "8765")}/healthz', timeout=3)" || exit 1
 
 CMD ["python3", "server.py"]
