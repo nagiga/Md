@@ -333,7 +333,7 @@ def generate_ai_packages(
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=25) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             text = data["candidates"][0]["content"]["parts"][0]["text"]
         elif ai_provider == "openai":
@@ -356,7 +356,7 @@ def generate_ai_packages(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=25) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             text = data["choices"][0]["message"]["content"]
         else:
@@ -380,9 +380,15 @@ def generate_ai_packages(
         return hits[0]["code"] if hits else None
 
     out: List[CandidatePackage] = []
+    if not isinstance(raw_pkgs, list):
+        raw_pkgs = []
     for i, rp in enumerate(raw_pkgs[:3]):
-        m_codes = [c for x in rp.get("main", []) if (c := resolve_item(x)) is not None]
-        e_codes = [c for x in rp.get("extra", []) if (c := resolve_item(x)) is not None]
+        if not isinstance(rp, dict):
+            continue
+        raw_m = rp.get("main") if isinstance(rp.get("main"), list) else []
+        raw_e = rp.get("extra") if isinstance(rp.get("extra"), list) else []
+        m_codes = [c for x in raw_m if (c := resolve_item(x)) is not None]
+        e_codes = [c for x in raw_e if (c := resolve_item(x)) is not None]
         out.append(_make_package(
             name=f"AI 方案 {i + 1}：{rp.get('name', 'AI 發想軸')}",
             strategy="ai_brainstorm",

@@ -124,7 +124,16 @@ class Handler(BaseHTTPRequestHandler):
                 def on_prog(p: Dict[str, Any]):
                     with JOBS_LOCK:
                         JOBS[jid].update(p)
-                res = search_all_routes(RUNTIME, cfg, is_cancelled=cancel_flag.is_set, on_progress=on_prog)
+                try:
+                    res = search_all_routes(RUNTIME, cfg, is_cancelled=cancel_flag.is_set, on_progress=on_prog)
+                except Exception as exc:
+                    import traceback
+                    traceback.print_exc()
+                    res = {
+                        "error": f"搜尋過程發生錯誤：{exc}",
+                        "routes": [],
+                        "nodes": JOBS.get(jid, {}).get("nodes", 0),
+                    }
                 with JOBS_LOCK:
                     JOBS[jid].update(res)
                     JOBS[jid]["done"] = True

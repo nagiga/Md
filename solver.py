@@ -192,7 +192,7 @@ def _run_package_slice(
         slice_nodes += 1
         total_nodes_ref[0] += 1
 
-        if on_progress and total_nodes_ref[0] % 40 == 0:
+        if on_progress and (total_nodes_ref[0] == 1 or total_nodes_ref[0] % 10 == 0):
             on_progress({
                 "nodes": total_nodes_ref[0],
                 "queue_len": len(st.heap),
@@ -374,6 +374,8 @@ def search_all_routes(
 
     # 2. Full-Pool Effect Graph packages
     if cfg.auto_bridge:
+        if on_progress:
+            on_progress({"nodes": 0, "routes_found": 0, "stage": "正在建立 MD 效果圖譜並準備實測…"})
         graph = _get_graph(runtime)
         packages.extend(generate_graph_packages(
             runtime.card_db,
