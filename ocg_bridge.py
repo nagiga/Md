@@ -870,17 +870,20 @@ class DuelSession:
 
         # Put hand_codes into HAND, init_grave into GRAVE, remaining main_deck into DECK
         rem_main = list(main_deck)
+        rem_extra = list(extra_deck)
         for code in hand_codes:
             if code in rem_main:
                 rem_main.remove(code)
             self.lib.new_card(self.ptr, code, 0, 0, LOCATION_HAND, 0, POS_FACEUP_ATTACK)
         for code in init_grave:
-            if code in rem_main:
+            if code in rem_extra:
+                rem_extra.remove(code)
+            elif code in rem_main:
                 rem_main.remove(code)
             self.lib.new_card(self.ptr, code, 0, 0, LOCATION_GRAVE, 0, POS_FACEUP_ATTACK)
         for code in rem_main:
             self.lib.new_card(self.ptr, code, 0, 0, LOCATION_DECK, 0, POS_FACEDOWN_DEFENSE)
-        for code in extra_deck:
+        for code in rem_extra:
             self.lib.new_card(self.ptr, code, 0, 0, LOCATION_EXTRA, 0, POS_FACEDOWN_DEFENSE)
 
         # Give opponent 5 dummy vanilla cards in deck so duel doesn't auto-end

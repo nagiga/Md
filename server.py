@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ocg_bridge import OCGCoreRuntime, parse_ydk
 from solver import SearchConfig, search_all_routes
 
-APP_VERSION = "v3.3-20261224"
+APP_VERSION = "v3.4-20261224"
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME = OCGCoreRuntime(str(BASE_DIR))
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -29,10 +29,12 @@ MAX_STORED_JOBS = 100
 
 def _prune_old_jobs() -> None:
     while len(JOBS_ORDER) > MAX_STORED_JOBS:
-        oldest = JOBS_ORDER.pop(0)
-        job = JOBS.get(oldest)
-        if job and job.get("done"):
-            JOBS.pop(oldest, None)
+        oldest = next((j for j in JOBS_ORDER if JOBS[j]["done"]), None)
+        if oldest is None:
+            break
+        JOBS_ORDER.remove(oldest)
+        JOBS.pop(oldest)
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,15 +69,18 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(u.query)
             q = qs.get("q", [""])[0]
             md_only = qs.get("md_only", ["1"])[0] != "0"
-            allow_fn = RUNTIME.banlist.is_released if md_only else None
+            allow_fn = RUNTIME.banlist.is_legal if md_only else None
             return self._send_json(200, {"cards": RUNTIME.card_db.search(q, limit=60, allow_fn=allow_fn)})
         if u.path.startswith("/api/search/"):
             jid = u.path.split("/")[-1]
             with JOBS_LOCK:
                 job = JOBS.get(jid)
-            if not job:
-                return self._send_json(404, {"error": "job not found"})
-            return self._send_json(200, {k: v for k, v in job.items() if k != "cancel_flag"})
+                snapshot = {k: v for k, v in (job or {}).items() if k != "cancel_flag"}
+            if not snapshot:
+                return self._send_json(404, {"error": "找不到搜尋任務，請重新搜尋"})
+            if parse_qs(u.query).get("rev") == [str(snapshot.get("rev", 0))] and not snapshot["done"]:
+                snapshot.pop("routes", None)
+            return self._send_json(200, snapshot)
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
@@ -112,6 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             with JOBS_LOCK:
                 JOBS[jid] = {
                     "done": False,
+                    "rev": 0,
                     "nodes": 0,
                     "queue_len": 0,
                     "routes_found": 0,
@@ -124,7 +130,10 @@ class Handler(BaseHTTPRequestHandler):
             def worker():
                 def on_prog(p: Dict[str, Any]):
                     with JOBS_LOCK:
-                        JOBS[jid].update(p)
+                        job = JOBS[jid]
+                        if "routes" in p and p["routes"] != job["routes"]:
+                            job["rev"] += 1
+                        job.update(p)
                 try:
                     res = search_all_routes(RUNTIME, cfg, is_cancelled=cancel_flag.is_set, on_progress=on_prog)
                 except Exception as exc:
@@ -138,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
                 with JOBS_LOCK:
                     JOBS[jid].update(res)
                     JOBS[jid]["done"] = True
+                    _prune_old_jobs()
 
             threading.Thread(target=worker, daemon=True).start()
             return self._send_json(200, {"job_id": jid})
