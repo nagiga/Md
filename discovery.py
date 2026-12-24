@@ -97,12 +97,13 @@ class EffectGraphIndex:
                 self.revive_gy.append(cid)
 
 
-# Curated MD-legal bridge seeds (always checked against MDBanlist dynamically!)
-MD_FIENDSMITH_MAIN = [60764609, 98567237, 82135803]
-MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168]
+# Curated MD-legal bridge seeds (always classified by card_db.is_extra & checked against MDBanlist!)
+MD_FIENDSMITH_MAIN = [60764609, 98567237, 28803166]  # 刻魔鍛冶師, 刻魔的詠聖, 紅淚之魔 落淚之日
+MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168, 82135803]  # 閉鎖天之月, 鎮魂棺, 大聖棺, 落淚之日(融合), 震怒之日(融合)
 MD_GRAVE_ROLLBACK_MAIN = [6351147, 81439173, 35726888, 83764718]
 MD_SKY_GOD_MAIN = [59094601]
-MD_RANK2_LINK_EXTRA = [54498517, 13533678, 66011101, 65741786, 29301450, 60303245, 24269961]
+MD_SPRIGHT_MAIN = [13533678, 76145142, 76145933]  # 衛星閃靈·噴流靈, 藍靈, 紅靈 (auto-checked against db/banlist)
+MD_RANK2_LINK_EXTRA = [54498517, 66011101, 65741786, 29301450, 24269961, 86066372, 98127546]  # 巨大噴流, 杜加雷斯, I:P, S:P, 破械神王閻摩, 訪問碼語者, 冥神
 
 
 def _make_package(
@@ -128,12 +129,15 @@ def _make_package(
     added_m: List[int] = []
     added_e: List[int] = []
 
-    def try_add(code: int, force_extra: Optional[bool] = None) -> None:
+    def try_add(code: int, fallback_extra: bool = False) -> None:
         if banlist and not banlist.is_legal(code):
             return
         lim = banlist.limit_of(code) if banlist else 3
         meta = card_db.get(code)
-        is_ex = force_extra if force_extra is not None else (meta.is_extra if meta else False)
+        if meta is None and len(card_db.cards) > 100:
+            return
+        # Always trust real card_db.is_extra so Fusion/Link/Xyz/Synchro NEVER land in Main Deck and Main monsters NEVER land in Extra!
+        is_ex = meta.is_extra if meta is not None else fallback_extra
         if is_ex:
             if extra_cnt.get(code, 0) < min(1, lim) and len(new_extra) < 15:
                 new_extra.append(code)
@@ -146,9 +150,9 @@ def _make_package(
                 added_m.append(code)
 
     for c in cand_main:
-        try_add(c, force_extra=False)
+        try_add(c, fallback_extra=False)
     for c in cand_extra:
-        try_add(c, force_extra=True)
+        try_add(c, fallback_extra=True)
 
     return CandidatePackage(
         name=name,
@@ -197,9 +201,38 @@ def generate_graph_packages(
             if not m.is_extra and m.level >= 7:
                 has_high_main_goal = True
 
-    # Collect archetype core cards
+    # Collect archetype core cards (both direct setcode AND cross-referenced archetypes mentioned in card text/name, e.g. Live☆Twin <-> Evil★Twin)
     arch_m: List[int] = []
     arch_e: List[int] = []
+    quoted_terms: Set[str] = set()
+    for c in seeds:
+        m = card_db.get(c)
+        if not m:
+            continue
+        for src in (m.name, m.name_en, m.name_ja, m.desc):
+            if not src:
+                continue
+            for qm in re.findall(r'["「『]([^"「『」』]{2,20})["」』]', src):
+                quoted_terms.add(qm.lower())
+            # Also capture distinctive token after space/separator in starter name (e.g. "Ki-sikil", "姬絲基勒")
+            for tok in re.split(r"[\s☆★・·\-]+", src if src != m.desc else ""):
+                if len(tok) >= 3:
+                    quoted_terms.add(tok.lower())
+
+    # Expand setcodes with any card whose name matches a quoted archetype term
+    if quoted_terms:
+        for cid, cm in card_db.cards.items():
+            if banlist and not banlist.is_legal(cid):
+                continue
+            blob = f"{cm.name} {cm.name_en} {cm.name_ja}".lower()
+            if any(qt in blob for qt in quoted_terms):
+                if cm.is_extra:
+                    if cid not in arch_e:
+                        arch_e.append(cid)
+                elif cm.ctype & 0x3:
+                    if cid not in arch_m:
+                        arch_m.append(cid)
+
     for sc in setcodes:
         for cid in graph.by_setcode.get(sc, []):
             m = card_db.get(cid)
@@ -233,8 +266,8 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:12],
-        cand_extra=arch_e[:6] + MD_RANK2_LINK_EXTRA[:4] + rank_extra[:3] + race_extra[:2],
+        cand_main=arch_m[:14] + (MD_SPRIGHT_MAIN if 2 in starter_levels else []),
+        cand_extra=arch_e[:8] + MD_FIENDSMITH_EXTRA[:3] + MD_RANK2_LINK_EXTRA[:5] + rank_extra[:2],
         rationale="依起手與終場字段、星數及種族從 MD 合法全卡池自動擷取本家與泛用額外橋梁。",
     ))
 
