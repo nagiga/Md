@@ -96,7 +96,7 @@
       <button id="tabDeck" class="grow">已載入牌組 (<span id="deckCnt">0</span>)</button>
     </div>
     <div id="targetBanner" class="banner">目前選取目標：<b>起手</b>（點卡片「＋起手」直接加入，點卡圖可放大）</div>
-    <input id="filter" type="search" placeholder="搜繁中 / 日文 / 英文卡名或卡號（如 天空龍 / ライブツイン / Slifer）">
+    <input id="filter" type="search" placeholder="搜繁中 / 日文 / 英文卡名或卡號（如 小紅 / 小藍 / Slifer）">
     <div id="cardList" class="list"><small>請輸入卡名或卡號搜尋，或切到「已載入牌組」。</small></div>
   </section>
 
@@ -117,15 +117,16 @@
     </div>
     <div class="row">
       <select id="maxRoutes" class="grow" aria-label="最多路線數">
+        <option value="1">指定終場找到 1 條即停／最大終場取前 1 名</option>
         <option value="10" selected>最多列出 10 條路線</option>
         <option value="25">最多列出 25 條路線</option>
         <option value="50">最多列出 50 條路線</option>
         <option value="100">最多列出 100 條路線</option>
       </select>
       <select id="maxNodes" class="grow" aria-label="搜尋上限">
-        <option value="20000">標準 · 20,000 狀態</option>
+        <option value="20000" selected>標準 · 20,000 狀態</option>
         <option value="100000">深入 · 100,000 狀態</option>
-        <option value="0" selected>無限制（多輪持續深入）</option>
+        <option value="0">無限制（多輪持續深入）</option>
       </select>
     </div>
     <label class="row" style="font-size:13px;cursor:pointer">
@@ -153,7 +154,7 @@
           <option value="gpt-4o">gpt-4o</option>
         </select>
         <input id="aiModel" type="text" style="width:100%" placeholder="或手動輸入自訂模型名稱（選填）">
-        <input id="aiKey" type="password" style="width:100%" placeholder="貼上 API Key（僅存於本機瀏覽器，不存伺服器）">
+        <input id="aiKey" type="password" style="width:100%" placeholder="貼上 API Key（啟用 AI 時會經伺服器轉送，不再自動儲存）">
       </div>
     </details>
     <div class="row">
@@ -161,14 +162,14 @@
         <option value="0">至少包含目標</option>
         <option value="1">場上完全一致</option>
       </select>
-      <button id="startBtn" class="primary grow">搜尋所有可行路線</button>
+      <button id="startBtn" class="primary grow">開始搜尋</button>
       <button id="cancelBtn" hidden>取消</button>
     </div>
     <small id="progText"></small>
   </section>
 
   <section id="secResult">
-    <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
+    <div class="row"><h2 class="grow"><span>03</span>已找到的路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
     <div id="warnBox" style="display:none;padding:8px 10px;border-radius:8px;background:#2b2116;border:1px solid #694e2c;color:#ffc47b;font-size:12px"></div>
     <details id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></details>
     <div id="routeTabs" class="tabs"></div>
@@ -187,7 +188,7 @@ const $ = id => document.getElementById(id);
 let mainDeck = [], extraDeck = [], hand = [], initGrave = [], goals = [];
 let cardCache = new Map();
 let activeBox = 'hand', leftTab = 'pool';
-let currentJob = null, pollTimer = null, searchTimer = null;
+let currentJob = null, cancelRequested = false, searchTimer = null;
 let foundRoutes = [], selectedRoute = 0, poolResults = [];
 
 const BOX_LABEL = { hand: '起手', grave: '起始墓地', goal: '終場目標' };
@@ -215,7 +216,7 @@ async function checkStatus(){
       b.className = 'badge';
       const bl = r.banlist ? ' · MD 禁卡排除 ' + r.banlist.forbidden_count + ' 張' : '';
       b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
-      loadPool('');
+      loadPool($('filter').value.trim());
     } else {
       b.className = 'badge warn';
       b.textContent = '尚未編譯 ocgcore';
@@ -226,14 +227,30 @@ async function checkStatus(){
   }
 }
 
+const poolCache = new Map();
+const cardQuery = q => ({__proto__:null,'小紅':'36326160','小藍':'73810864','雙子小紅':'36326160','雙子小藍':'73810864'}[q] || q);
+let pendingPool;
+async function requestJSON(url, options = {}){
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response.json();
+}
 async function loadPool(q){
+  pendingPool?.abort();
+  const ticket = pendingPool = new AbortController();
+  const key = '/api/cards?q=' + encodeURIComponent(cardQuery(q)) + '&md_only=' + Number($('mdBanlist').checked);
   try {
-    const mdOnly = $('mdBanlist') && $('mdBanlist').checked ? 1 : 0;
-    const res = await fetch('/api/cards?q=' + encodeURIComponent(q) + '&md_only=' + mdOnly).then(x => x.json());
-    poolResults = res.cards || [];
-    for (const c of poolResults) cardCache.set(c.code, c);
+    const cards = poolCache.get(key) || (await requestJSON(key, {signal: ticket.signal})).cards;
+    if (ticket.signal.aborted || $('filter').value.trim() !== q) return;
+    if (!Array.isArray(cards)) throw new Error('卡片資料格式錯誤');
+    poolCache.set(key, cards);
+    if (poolCache.size > 64) poolCache.delete(poolCache.keys().next().value);
+    poolResults = cards;
+    for (const c of cards) cardCache.set(c.code, c);
     if (leftTab === 'pool') renderList();
-  } catch (e) {}
+  } catch (e) {
+    if (!ticket.signal.aborted && leftTab === 'pool') $('cardList').textContent = '讀取失敗，請重新輸入。';
+  }
 }
 
 function deckCountOf(code){
@@ -288,7 +305,7 @@ function renderList(){
     $('cardList').innerHTML = poolResults.map(c => renderCardRow(c, false)).join('');
     return;
   }
-  const q = $('filter').value.trim().toLowerCase();
+  const q = cardQuery($('filter').value.trim()).toLowerCase();
   const seen = new Map();
   for (const c of [...mainDeck, ...extraDeck]){
     if (!seen.has(c.code)) seen.set(c.code, c);
@@ -346,7 +363,12 @@ window.addPick = function(code){
   }
   const card = cardCache.get(code) || [...mainDeck, ...extraDeck].find(c => c.code === code) || { code, name: String(code), extra: false };
   cardCache.set(code, card);
-  const needed = arr.filter(x => x === code).length + 1;
+  const zone = activeBox === 'goal' ? goals : [...hand, ...initGrave];
+  const needed = zone.filter(x => x === code).length + 1;
+  if (needed > 3 || (activeBox === 'hand' && card.extra)){
+    $('progText').textContent = needed > 3 ? '同名卡最多三張。' : '額外怪獸不能放進起手。';
+    return;
+  }
   while (deckCountOf(code) < Math.min(needed, 3)){
     (card.extra ? extraDeck : mainDeck).push({ code: card.code, name: card.name, extra: !!card.extra });
   }
@@ -370,7 +392,7 @@ $('tabPool').onclick = () => {
   leftTab = 'pool';
   $('tabPool').classList.add('on');
   $('tabDeck').classList.remove('on');
-  $('filter').placeholder = '搜繁中 / 日文 / 英文卡名或卡號（如 天空龍 / ライブツイン / Slifer）';
+  $('filter').placeholder = '搜繁中 / 日文 / 英文卡名或卡號（如 小紅 / 小藍 / Slifer）';
   loadPool($('filter').value.trim());
   renderList();
 };
@@ -384,6 +406,8 @@ $('tabDeck').onclick = () => {
 
 $('filter').oninput = () => {
   if (leftTab === 'pool'){
+    pendingPool?.abort();
+    $('cardList').textContent = '搜尋中…';
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => loadPool($('filter').value.trim()), 200);
   } else {
@@ -512,13 +536,19 @@ function renderRoutes(){
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
 $('startBtn').onclick = async () => {
-  if (!hand.length && !goals.length){ $('progText').textContent = '請至少選擇 1 張起手（可自動排最大終場）或 1 張終場目標。'; return; }
+  if (!hand.length && !goals.length && !mainDeck.length){ $('progText').textContent = '請至少選擇 1 張起手（可自動排最大終場）或 1 張終場目標。'; return; }
   if (!mainDeck.length && !extraDeck.length && !$('autoBridge').checked){ $('progText').textContent = '未開啟自動補卡時，請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
   foundRoutes = []; selectedRoute = 0; renderRoutes();
+  $('startBtn').disabled = true;
   $('cancelBtn').hidden = false;
+  $('cancelBtn').disabled = false;
+  cancelRequested = false;
+  $('warnBox').style.display = $('autoAddedBox').style.display = 'none';
+  $('routeView').textContent = '等待第一條路線…';
+  try {
   $('progText').textContent = '已送出搜尋任務…';
   if (window.innerWidth <= 980) $('secResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  const res = await fetch('/api/search', {
+  const res = await requestJSON('/api/search', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       main_deck: mainDeck.map(c => c.code),
@@ -532,15 +562,31 @@ $('startBtn').onclick = async () => {
       md_banlist: $('mdBanlist').checked,
       auto_bridge: $('autoBridge').checked,
       ai_provider: $('aiProvider').value,
-      ai_api_key: $('aiKey').value.trim(),
+      ai_api_key: $('aiProvider').value ? $('aiKey').value.trim() : '',
       ai_model: ($('aiModel').value.trim() || $('aiModelPreset').value)
     })
-  }).then(x => x.json());
+  });
+  if (!res.job_id) throw new Error(res.error || '無法建立任務');
   currentJob = res.job_id;
-  clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    const st = await fetch('/api/search/' + currentJob).then(x => x.json());
-    $('progText').textContent = (st.done ? '搜尋完成：' : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
+  let rev = -1, retries = 0;
+  while (true) {
+    let st;
+    try {
+      if (cancelRequested) {
+        await requestJSON('/api/search/' + currentJob + '/cancel', {method:'POST'});
+        cancelRequested = false;
+      }
+      st = await requestJSON('/api/search/' + currentJob + '?rev=' + rev, {cache:'no-store'});
+      retries = 0;
+    } catch (e) {
+      if (++retries > 3) throw e;
+      $('progText').textContent = '正在重新連線… ' + retries + '/3';
+      await new Promise(resolve => setTimeout(resolve, 800 * retries));
+      continue;
+    }
+    const changed = st.rev == null || rev !== st.rev;
+    rev = st.rev ?? -1;
+    $('progText').textContent = (st.done ? (st.cancelled ? '已取消 · ' : st.budget_hit ? '已達搜尋上限 · ' : '搜尋完成 · ') : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
     if (st.warnings && st.warnings.length){
       $('warnBox').style.display = 'block';
       $('warnBox').innerHTML = st.warnings.map(w => '<div>⚠️ ' + esc(w) + '</div>').join('');
@@ -548,23 +594,32 @@ $('startBtn').onclick = async () => {
       $('warnBox').style.display = 'none';
     }
     if (st.auto_added){ renderAutoAdded(st.auto_added); }
-    if (st.routes && st.routes.length){
+    if ((changed || st.done) && st.routes?.length){
       foundRoutes = st.routes;
       if (selectedRoute >= foundRoutes.length) selectedRoute = 0;
       renderRoutes();
     }
     if (st.done){
-      clearInterval(pollTimer);
-      $('cancelBtn').hidden = true;
-      if (!st.routes?.length && st.error){
-        $('routeView').innerHTML = '<p style="color:#ffc47b">' + esc(st.error) + '</p>';
-      }
+      if (!foundRoutes.length) $('routeView').textContent = st.cancelled ? '搜尋已取消' : st.error || '目前未找到路線';
+      break;
     }
-  }, 400);
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  } catch (e) {
+    $('progText').textContent = '連線中斷，請重新搜尋。' + e.message;
+    if (!foundRoutes.length) $('routeView').textContent = '未取得搜尋結果';
+    if (currentJob) fetch('/api/search/' + currentJob + '/cancel', {method:'POST'}).catch(()=>{});
+  } finally {
+    currentJob = null;
+    $('startBtn').disabled = false;
+    $('cancelBtn').hidden = true;
+  }
 };
 
-$('cancelBtn').onclick = async () => {
-  if (currentJob) await fetch('/api/search/' + currentJob + '/cancel', { method: 'POST' });
+$('cancelBtn').onclick = () => {
+  cancelRequested = true;
+  $('cancelBtn').disabled = true;
+  $('progText').textContent = '正在取消…';
 };
 
 $('copyBtn').onclick = () => {
@@ -590,10 +645,10 @@ function syncAiModelOptions(){
   const custom = $('aiModel').value.trim().toLowerCase();
   if ((prov === 'gemini' && custom.startsWith('gpt-')) || (prov === 'openai' && custom.startsWith('gemini'))) $('aiModel').value = '';
 }
-try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
+try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || '';  $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
 syncAiModelOptions();
-['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
-$('mdBanlist').addEventListener('change', () => loadPool(($('q') && $('q').value) || ''));
+['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value);  localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
+$('mdBanlist').addEventListener('change', () => loadPool($('filter').value.trim()));
 checkStatus();
 renderBoxes();
 </script>

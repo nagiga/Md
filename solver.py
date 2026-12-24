@@ -208,7 +208,18 @@ def _record_best_endboard(
         or (prev["score"] == route_obj["score"] and len(prev["steps"]) <= len(route_obj["steps"]))
     ):
         return False
+    def rank(r):
+        return (-int(r.get("extra_count", 0) > 0), -r["score"], len(r["steps"]))
+
     best_by_field[fkey] = route_obj
+    # Keep lower-ranked boards for future prefix comparisons, but avoid a
+    # full sort when the displayed list already contains better combos.
+    if (routes and len(routes) >= max_routes
+            and rank(route_obj) >= rank(routes[-1])
+            and all(r is not prev for r in routes)
+            and any(r.get("extra_count", 0) or len(r["final_field"]) >= 2
+                    or len(r["steps"]) >= 3 for r in routes)):
+        return False
     all_vals = list(best_by_field.values())
     # If any genuine combo board exists (Extra Deck monster, >=2 field cards, or >=3 steps), hide trivial 1-card slaps
     real_combos = [
@@ -216,14 +227,7 @@ def _record_best_endboard(
         if r.get("extra_count", 0) > 0 or len(r.get("final_field", [])) >= 2 or len(r.get("steps", [])) >= 3
     ]
     pool = real_combos if real_combos else all_vals
-    ranked_all = sorted(
-        pool,
-        key=lambda r: (
-            -(1 if r.get("extra_count", 0) > 0 else 0),
-            -r["score"],
-            len(r["steps"]),
-        ),
-    )
+    ranked_all = sorted(pool, key=rank)
     # Remove intermediate mid-combo prefixes of any higher-scoring route
     kept: List[Dict[str, Any]] = []
     for cand in ranked_all:
@@ -291,6 +295,8 @@ def _run_package_slice(
             replay_ok = True
             full_rich_labels: List[Dict[str, Any]] = list(getattr(sess, "auto_steps", []) or [])
             for idx_act, act in enumerate(action_log):
+                if is_cancelled():
+                    return
                 if dec is None:
                     replay_ok = False
                     break
@@ -440,7 +446,7 @@ def search_all_routes(
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     t0 = time.time()
-    if not cfg.hand_codes and not cfg.goal_codes:
+    if not cfg.hand_codes and not cfg.goal_codes and not cfg.main_deck:
         return {"error": "請至少指定 1 張起手或 1 張終場目標。", "routes": [], "nodes": 0}
     if not runtime.ready:
         return {
@@ -453,10 +459,17 @@ def search_all_routes(
     banlist = getattr(runtime, "banlist", None) if cfg.md_banlist else None
     base_main = list(cfg.main_deck)
     base_extra = list(cfg.extra_deck)
-    # Ensure hand cards exist in main_deck when user picked starter without building deck
-    for hc in cfg.hand_codes:
-        if hc not in base_main:
-            base_main.append(hc)
+    # Initial zones coexist. A goal may reuse a starter later.
+    initial = Counter(cfg.hand_codes + cfg.init_grave)
+    for code, count in (initial | Counter(cfg.goal_codes)).items():
+        meta = runtime.card_db.get(code)
+        if meta and meta.is_extra and code in cfg.hand_codes:
+            return {"error": "額外怪獸不能放在起手：" + meta.name, "routes": [], "nodes": 0}
+        limit = banlist.limit_of(code) if banlist else 3
+        if count > limit:
+            return {"error": f"{runtime.card_db.name_of(code)} 需要 {count} 張，允許 {limit} 張。", "routes": [], "nodes": 0}
+        deck = base_extra if meta and meta.is_extra else base_main
+        deck.extend([code] * max(0, initial[code] - deck.count(code)))
     banned_warnings: List[str] = []
 
     if banlist:
@@ -517,23 +530,28 @@ def search_all_routes(
 
     # Build (package, starting_hand) search states
     states: List[_PackageState] = []
+    tested = set()
     for pkg in packages:
         if cfg.hand_codes:
             hand_variants = [list(cfg.hand_codes)]
         else:
-            # Goal-only mode: auto-test up to 4 distinct level<=4 monsters or spells from deck as 1-card starters
-            cands: List[int] = []
-            for c in dict.fromkeys(pkg.main_deck):
+            # Give common starters priority but also test high-level monsters and traps.
+            remaining = Counter(pkg.main_deck) - Counter(cfg.init_grave)
+            preferred, others = [], []
+            for c in remaining:
                 m = runtime.card_db.get(c)
-                if m and ((m.ctype & 0x1 and m.level <= 4) or (m.ctype & 0x2)):
-                    cands.append(c)
-                if len(cands) >= 4:
-                    break
-            if not cands and pkg.main_deck:
-                cands = [pkg.main_deck[0]]
+                if m and ((m.ctype & 1 and m.level <= 4) or m.ctype & 2):
+                    preferred.append(c)
+                else:
+                    others.append(c)
+            cands = preferred + others
             hand_variants = [[c] for c in cands]
 
         for hv in hand_variants:
+            key = (tuple(pkg.main_deck), tuple(pkg.extra_deck), tuple(hv))
+            if key in tested:
+                continue
+            tested.add(key)
             st = _PackageState(
                 pkg=pkg,
                 hand_codes=hv,
@@ -561,6 +579,8 @@ def search_all_routes(
         # Progressive round-robin slice so ALL 7 axes produce results quickly in Round 1, then deepen!
         if len(states) > 1:
             base_slice = 120 if round_num == 1 else (300 if round_num == 2 else 800)
+            if round_num == 1 and not cfg.hand_codes:
+                base_slice = min(24, max(1, cfg.max_nodes // len(states))) if cfg.max_nodes else 24
         else:
             base_slice = 15000 if (max_board_mode and cfg.max_nodes == 0) else 0
         for idx, st in enumerate(states, 1):
@@ -598,6 +618,7 @@ def search_all_routes(
 
     return {
         "cancelled": is_cancelled(),
+        "budget_hit": bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and any(st.heap for st in states)),
         "mode": "max_endboard" if max_board_mode else "target_goal",
         "routes": routes,
         "nodes": total_nodes_ref[0],
