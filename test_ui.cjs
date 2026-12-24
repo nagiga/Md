@@ -28,6 +28,8 @@ eval(html.split('<script>')[1].split('</script>')[0]);
  await query('小藍');assert.equal(queries.length,2);
  await query('小紅');assert(el('cardList').innerHTML.includes('36326160'));
  for(let i=0;i<4;i++)addPick(36326160);
+ el('autoBridge').checked=true;
+ el('templates').checked=false;
  el('aiKey').value='dummy';
  el('maxNodes').value='20000';
  const run=el('startBtn').onclick();
@@ -35,9 +37,26 @@ eval(html.split('<script>')[1].split('</script>')[0]);
  el('cancelBtn').onclick();
  await run;
  assert(cancel);
+ assert(el('progText').textContent.includes('已取消'));
+ assert.strictEqual(posted.templates,false);
+ assert.strictEqual(posted.auto_bridge,true);
+ el('autoBridge').checked=false;
+ el('autoBridge').onchange();
+ assert.strictEqual(el('openOptions').hidden,true);
+ global.fetch=async url=>({ok:true,json:async()=>url==='/api/search'?{job_id:'demo'}:{
+   done:true, exploration:{candidates:40,tested:3,replanned:1},routes:['First','Second'].map((name,i)=>({
+    added_main:[{code:11+i,name}],added_extra:[],final_field:[],final_grave:[],final_hand:[],steps:['test']
+   }))
+ }});
+ await el('startBtn').onclick();
+ assert(el('autoAddedBox').innerHTML.includes('First'));
+ pickRoute(1);
+ assert(el('autoAddedBox').innerHTML.includes('Second'));
+ assert(!el('autoAddedBox').innerHTML.includes('First'));
+ assert(el('exploration').textContent.includes('重組 1 次'));
  assert.equal(posted.hand_codes.length,3);
  assert.equal(posted.ai_api_key,'');
  assert(!el('startBtn').disabled);
- assert(el('progText').textContent.includes('已取消'));
+
  console.log('UI checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

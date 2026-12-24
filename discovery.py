@@ -601,3 +601,221 @@ def generate_ai_packages(
             rationale=str(rp.get("rationale", "")),
         ))
     return out, None
+
+
+# Open discovery uses no curated card IDs. Text matches propose candidates only.
+# Only a new duel with the proposed deck can establish a route.
+class OpenIndex:
+    _quotes = re.compile(r'["「“『]([^"」”』\n]{1,100})["」”』]')
+    _levels = re.compile(r'level\s*(\d{1,2})\b|([0-9]{1,2})星', re.I)
+    _races = ("warrior", "spellcaster", "fairy", "fiend", "zombie", "machine",
+              "aqua", "pyro", "rock", "winged beast", "plant", "insect",
+              "thunder", "dragon", "beast", "beast-warrior", "dinosaur", "fish",
+              "sea serpent", "reptile", "psychic", "divine-beast", "creator god",
+              "wyrm", "cyberse", "illusion")
+    _attrs = ("earth", "water", "fire", "wind", "light", "dark", "divine")
+    _tags = {
+        "mill": r"send [^.]{0,120}deck to (?:the |your )?gy|卡[組组].{0,25}送去墓地",
+        "revive": r"special summon [^.]{0,120}from (?:your|the|either) gy|(?:in|from) your gy[^.]{0,90}special summon|墓地.{0,35}特殊召喚",
+        "extend": r"special summon [^.]{0,100}from (?:your|the) (?:hand|deck)|special summon this card|特殊召喚",
+        "search": r"add [^.]{0,115}deck to your hand|加入手牌",
+        "trigger": r"if this card is (?:sent|discarded)|if this card is in your gy|此卡.{0,8}送去墓地",
+        "summoned": r"if this card is (?:normal|special|link|synchro|xyz|fusion) summoned|召喚成功",
+        "empty": r"if you control no monsters|自己場上沒有怪獸",
+        "tribute": r"tribute [^.;]+;|解放.{0,16}發動",
+        "discard": r"discard [^.;]+;|捨棄|丟棄",
+        "lock": r"cannot special summon|you can only special summon|只能特殊召喚",
+    }
+
+    def __init__(self, db):
+        from collections import defaultdict
+        self.db = db
+        self.by_name, self.by_set, self.links = (defaultdict(set) for _ in range(3))
+        self.tags, self.material, self.cards = {}, {}, []
+        patterns = {k: re.compile(v) for k, v in self._tags.items()}
+        for code, c in db.cards.items():
+            if c.ctype & (0x4000 | 0x8000000):
+                continue
+            self.cards.append(code)
+            for name in (c.name, c.name_en, c.name_ja, c.name_zh):
+                if name:
+                    self.by_name[CardDB._norm(name)].add(code)
+            for sc in _extract_setcodes(c.setcode):
+                self.by_set[sc].add(code)
+            desc = (c.desc or "").lower()
+            self.tags[code] = {k for k, pat in patterns.items() if pat.search(desc)}
+            if c.is_extra:
+                line = desc.split("\n", 1)[0].split(".", 1)[0]
+                tokens = set(re.findall(r"[a-z]+(?:-[a-z]+)*", line))
+                self.material[code] = (
+                    {int(a or b) for a, b in self._levels.findall(line)},
+                    {1 << i for i, race in enumerate(self._races) if race in tokens or
+                     (" " in race and race in line)},
+                    {1 << i for i, attr in enumerate(self._attrs) if attr in tokens},
+                    bool(re.search(r"\b[1-4]\+? (?:effect |non-link )?monsters?\b", line)),
+                )
+        # A quoted family name may refer to several different setcodes.
+        # Index only the trigrams actually requested by unresolved family names.
+        terms = {}
+        requests = defaultdict(set)
+        for code in self.cards:
+            for quoted in self._quotes.findall(db.cards[code].desc or ""):
+                phrase = CardDB._norm(quoted)
+                if len(phrase) >= 3 and phrase not in self.by_name:
+                    requests[phrase[:3]].add(phrase)
+        for name, codes in self.by_name.items():
+            for j in range(len(name) - 2):
+                for term in requests.get(name[j:j+3], ()):
+                    matches = terms.setdefault(term, set())
+                    if len(matches) <= 80 and term in name:
+                        matches.update(codes)
+        for term in list(terms):
+            if len(terms[term]) > 80:
+                terms[term] = set()
+        for code in self.cards:
+            for name in self._quotes.findall(db.cards[code].desc or ""):
+                term = CardDB._norm(name)
+                if not term:
+                    continue
+                for other in self.by_name.get(term) or terms.get(term, ()):
+                    if code != other:
+                        self.links[code].add(other)
+                        self.links[other].add(code)
+
+    def neighbors(self, codes):
+        weights = {}
+        for code in set(codes):
+            card = self.db.get(code)
+            if not card:
+                continue
+            for sc in _extract_setcodes(card.setcode):
+                for other in self.by_set.get(sc, ()):
+                    weights[other] = max(weights.get(other, 0), 36)
+            for other in self.links.get(code, ()):
+                weights[other] = 90
+        return weights
+
+    def material_score(self, extra, monster):
+        if not monster.ctype & 1 or extra.code not in self.material:
+            return 0
+        levels, races, attrs, generic = self.material[extra.code]
+        level = monster.level if not monster.ctype & (0x800000 | 0x4000000) else 0
+        if extra.ctype & 0x800000 and level and level == extra.level:
+            return 29
+        return (19 * (level in levels) + 18 * (monster.race in races)
+                + 14 * (monster.attribute in attrs) + 5 * generic)
+
+
+class OpenPlanner:
+    """One job's forward/backward ranking and bounded frontier of revised decks."""
+    def __init__(self, index, banlist, main, extra, hand, grave, goals):
+        self.i, self.ban = index, banlist
+        self.main, self.extra = list(main), list(extra)
+        self.start = list(dict.fromkeys((hand or main) + grave))
+        self.goals = list(dict.fromkeys(goals))
+        self.backward = index.neighbors(self.goals)
+        self.seen = set()
+        self.exposures = {}
+        self.considered = set()
+        self.base = set(main + extra)
+        self.generations = 0
+        self.observed = set()
+        self.reverse_material = {}
+        for goal in self.goals:
+            target = index.db.get(goal)
+            if not target or not target.is_extra:
+                continue
+            for code in index.cards:
+                score = index.material_score(target, index.db.get(code))
+                if score:
+                    self.reverse_material[code] = max(score, self.reverse_material.get(code, 0))
+
+    def rank(self, focus, grave, cancelled):
+        i = self.i
+        forward = i.neighbors(focus)
+        # Look one reference beyond direct targets, in both directions.
+        near = set()
+        for code in sorted(set(forward) | set(self.backward)):
+            near.update(i.links.get(code, ()))
+        active = [i.db.get(c) for c in set(focus) if i.db.get(c)]
+        effects = set().union(*(i.tags.get(c, set()) for c in focus))
+        scores = []
+        for idx, code in enumerate(i.cards):
+            if idx % 256 == 0 and cancelled():
+                return []
+            if code in self.base or (self.ban and not self.ban.is_legal(code)):
+                continue
+            c = i.db.get(code)
+            tags = i.tags[code]
+            left, right = forward.get(code, 0), self.backward.get(code, 0)
+            score = left + right + 60 * bool(left and right) + 24 * (code in near)
+            score += self.reverse_material.get(code, 0)
+            if c.is_extra:
+                score += max((i.material_score(c, m) for m in active), default=0)
+            if ("mill" in effects or "discard" in effects) and "trigger" in tags:
+                score += 18
+            if ("trigger" in effects or "revive" in effects) and "mill" in tags:
+                score += 15
+            if grave and "revive" in tags:
+                score += 19
+            if "extend" in effects and "summoned" in tags:
+                score += 9
+            if "empty" in tags and self.start:
+                score -= 6
+            if "tribute" in tags and len(active) < 2:
+                score -= 4
+            if score <= 0 and not tags.intersection({"extend", "search", "mill", "revive"}):
+                continue
+            score += 6 * len(tags & {"extend", "search", "revive"}) - 4 * ("lock" in tags)
+            self.considered.add(code)
+            scores.append((score, code))
+        return scores
+
+    def propose(self, focus, grave, keep, reason, cancelled, variants=1):
+        scores = self.rank(focus, grave, cancelled)
+        result = []
+        for _ in range(variants):
+            if cancelled():
+                break
+            # Retain the user's cards and observed bridge cards. Rotate lower
+            # ranked candidates so the same generic links don't fill every deck.
+            ranked = sorted(scores, key=lambda x: (
+                -x[0] + min(65, self.exposures.get(x[1], 0) * 22),
+                (x[1] * 2654435761 + self.generations * 987654321) % 4294967296))
+            # Mix summon mechanics before filling the remaining slots. Without
+            # this pass, a single level match can crowd out all Link monsters.
+            diverse = []
+            mechanics = set()
+            for score, code in ranked:
+                card = self.i.db.get(code)
+                kind = card.ctype & (0x40 | 0x2000 | 0x800000 | 0x4000000)
+                if kind and kind not in mechanics and score > 0:
+                    diverse.append(code)
+                    mechanics.add(kind)
+            main, extra = self.main.copy(), self.extra.copy()
+            used = set(main + extra)
+            main_limit = min(60, len(self.main) + 12)
+            extra_limit = min(15, len(self.extra) + 10)
+            for code in list(keep) + diverse + [c for _, c in ranked]:
+                if code in used or code not in self.i.tags or (self.ban and not self.ban.is_legal(code)):
+                    continue
+                card = self.i.db.get(code)
+                deck = extra if card.is_extra else main
+                limit = extra_limit if card.is_extra else main_limit
+                if len(deck) < limit:
+                    deck.append(code)
+                    used.add(code)
+                if len(main) >= main_limit and len(extra) >= extra_limit:
+                    break
+            added_m, added_e = main[len(self.main):], extra[len(self.extra):]
+            key = tuple(sorted(main)), tuple(sorted(extra))
+            for code in added_m + added_e:
+                self.exposures[code] = self.exposures.get(code, 0) + 1
+            if key in self.seen or not (added_m or added_e):
+                continue
+            self.seen.add(key)
+            self.generations += 1
+            result.append(CandidatePackage(
+                f"自由探索 {self.generations}", "open", main, extra, added_m, added_e,
+                reason + f" · 候選主牌 +{len(added_m)}／額外 +{len(added_e)}"))
+        return result

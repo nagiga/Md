@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ocg_bridge import OCGCoreRuntime, parse_ydk
 from solver import SearchConfig, search_all_routes
 
-APP_VERSION = "v3.4-20261224"
+APP_VERSION = "v4.0-20261224"
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME = OCGCoreRuntime(str(BASE_DIR))
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -109,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
                 max_nodes=int(body.get("max_nodes", 20000)),
                 max_depth=int(body.get("max_depth", 90)),
                 md_banlist=bool(body.get("md_banlist", True)),
+                templates=body.get("templates") is True,
                 auto_bridge=bool(body.get("auto_bridge", True)),
                 ai_provider=str(body.get("ai_provider", "")),
                 ai_api_key=str(body.get("ai_api_key", "")),

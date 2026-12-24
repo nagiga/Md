@@ -8,13 +8,14 @@ Supports:
 from __future__ import annotations
 
 import heapq
+from functools import lru_cache
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from discovery import (
-    CandidatePackage,
+    CandidatePackage, OpenIndex, OpenPlanner,
     EffectGraphIndex,
     generate_ai_packages,
     generate_graph_packages,
@@ -29,6 +30,11 @@ REAL_NEGATE_KEYWORDS = ("發動無效", "発動を無効", "negate the activatio
 FLOODGATE_KEYWORDS = ("不能特殊召喚", "特殊召喚できない", "不能發動", "発動できない", "cannot activate", "cannot special summon")
 QUICK_KEYWORDS = ("對手回合", "相手ターン", "雙方回合", "お互いのターン", "quick effect", "誘發即時", "フリーチェーン")
 REMOVAL_KEYWORDS = ("破壞", "破壊", "destroy", "除外", "banish", "彈回", "返回手牌", "返回卡組", "裏側", "控制權", "送去墓地", "墓地へ送る", "墓地送", "無效", "無効", "negate")
+
+
+@lru_cache(maxsize=2)
+def _open_index(db):
+    return OpenIndex(db)
 
 
 def _get_graph(runtime: OCGCoreRuntime) -> EffectGraphIndex:
@@ -158,6 +164,7 @@ class SearchConfig:
     ai_provider: str = ""   # "", "gemini", "openai"
     ai_api_key: str = ""
     ai_model: str = ""
+    templates: bool = False
 
 
 @dataclass
@@ -169,6 +176,7 @@ class _PackageState:
     seen_visits: Dict[Tuple, int] = field(default_factory=dict)
     closest_snap: Dict[str, List[int]] = field(default_factory=dict)
     closest_match: float = -1.0
+    observations: dict = field(default_factory=dict)
 
 
 def _action_priority_bonus(label: str) -> float:
@@ -311,6 +319,22 @@ def _run_package_slice(
                 continue
 
             snap = sess.snapshot()
+            # A pending prompt may still destroy or move a candidate goal.
+            settled = dec is None or dec.msg_type == 11
+            if getattr(sess, "incomplete", False):
+                continue
+            if (settled and action_log and pkg.strategy in ("user_deck", "open")
+                    and cfg.auto_bridge and len(st.observations) < 8):
+                field_codes = snap.get("mzone", snap["field"])
+                focus = tuple(dict.fromkeys(field_codes + snap["grave"] + snap["hand"] + snap["banish"]))
+                if focus:
+                    # Keep all cards required to replay this prefix, including choices
+                    # no longer visible in the snapshot. A new deck starts at turn zero.
+                    prefix = tuple(dict.fromkeys(st.hand_codes + list(focus) + [
+                        code for item in full_rich_labels if isinstance(item, dict)
+                        for code in (item.get("codes") or [item.get("code")]) if code]))
+                    keep = tuple(c for c in prefix if c in pkg.main_deck or c in pkg.extra_deck)
+                    st.observations.setdefault((focus, tuple(snap["grave"])), keep)
             step_texts = [s["label"] if isinstance(s, dict) else s for s in (full_rich_labels or labels_log)]
 
             if max_board_mode:
@@ -318,7 +342,7 @@ def _run_package_slice(
                 if bscore > st.closest_match:
                     st.closest_match = bscore
                     st.closest_snap = snap
-                if snap["field"] and action_log:
+                if settled and snap["field"] and action_log:
                     used_extra_codes = {
                         int(s["code"]) for s in (full_rich_labels or labels_log)
                         if isinstance(s, dict) and s.get("code") and (cm := runtime.card_db.get(int(s["code"]))) and cm.is_extra
@@ -362,7 +386,7 @@ def _run_package_slice(
                     st.closest_match = float(matched)
                     st.closest_snap = snap
 
-                if is_win(snap["field"], cfg.goal_codes, cfg.exact):
+                if settled and is_win(snap["field"], cfg.goal_codes, cfg.exact):
                     rkey = (tuple(st.hand_codes), tuple(step_texts))
                     if rkey not in seen_route_keys:
                         seen_route_keys.add(rkey)
@@ -398,7 +422,9 @@ def _run_package_slice(
 
             # Only deduplicate at MSG_SELECT_IDLECMD (11) — NEVER mid-summon (MSG_SELECT_UNSELECT_CARD) or mid-trigger!
             if dec.msg_type == 11:
-                sig = state_signature(snap, dec.msg_type)
+                sig = (state_signature(snap, dec.msg_type), tuple(
+                    (o.get("cmd"), o.get("code"), o.get("desc"), o.get("loc"), o.get("seq"))
+                    for o in dec.options))
                 visits = st.seen_visits.get(sig, 0)
                 if visits >= visit_cap:
                     continue
@@ -434,6 +460,8 @@ def _run_package_slice(
                     prio = -(matched_metric * 1.0 + extra_on_field + gy_momentum + extra_momentum + depth_momentum) + act_bonus
                 else:
                     prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
+                    if opt_code in cfg.goal_codes:
+                        prio -= 12
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
             sess.close()
@@ -447,7 +475,7 @@ def search_all_routes(
 ) -> Dict[str, Any]:
     t0 = time.time()
     if not cfg.hand_codes and not cfg.goal_codes and not cfg.main_deck:
-        return {"error": "請至少指定 1 張起手或 1 張終場目標。", "routes": [], "nodes": 0}
+        return {"error": "請指定牌組、起手或終場目標。", "routes": [], "nodes": 0}
     if not runtime.ready:
         return {
             "error": "尚未偵測到編譯完成的 ocgcore / CardScripts / cards.cdb。",
@@ -469,7 +497,8 @@ def search_all_routes(
         if count > limit:
             return {"error": f"{runtime.card_db.name_of(code)} 需要 {count} 張，允許 {limit} 張。", "routes": [], "nodes": 0}
         deck = base_extra if meta and meta.is_extra else base_main
-        deck.extend([code] * max(0, initial[code] - deck.count(code)))
+        required = count if cfg.auto_bridge and meta else initial[code]
+        deck.extend([code] * max(0, required - deck.count(code)))
     banned_warnings: List[str] = []
 
     if banlist:
@@ -484,8 +513,8 @@ def search_all_routes(
     packages: List[CandidatePackage] = []
     ai_note: Optional[str] = None
 
-    # 1. Optional AI Brainstorming packages first (highest creativity)
-    if cfg.ai_provider and cfg.ai_api_key:
+    # AI can suggest additional decks but cannot supply verified steps.
+    if cfg.ai_provider and cfg.ai_api_key and not is_cancelled():
         if on_progress:
             on_progress({"nodes": 0, "routes_found": 0, "stage": "正在呼叫 AI 發想 MD 合法展開方案…"})
         ai_pkgs, ai_note = generate_ai_packages(
@@ -502,41 +531,39 @@ def search_all_routes(
         )
         packages.extend(ai_pkgs)
 
-    # 2. Full-Pool Effect Graph packages
-    if cfg.auto_bridge:
+    planner = None
+    if len(base_main) > 60 or len(base_extra) > 15:
+        return {"error": "主牌最多 60 張，額外最多 15 張。請先騰出空位。", "routes": [], "nodes": 0}
+    original = CandidatePackage("原始牌組", "user_deck", base_main, base_extra, [], [])
+    generated = []
+    if cfg.auto_bridge and not is_cancelled() and (len(base_main) < 60 or len(base_extra) < 15):
         if on_progress:
-            on_progress({"nodes": 0, "routes_found": 0, "stage": "正在建立 MD 效果圖譜並準備實測…"})
-        graph = _get_graph(runtime)
-        packages.extend(generate_graph_packages(
-            runtime.card_db,
-            graph,
-            banlist,
-            base_main,
-            base_extra,
-            cfg.hand_codes,
-            cfg.init_grave,
-            cfg.goal_codes,
-        ))
-
-    if not packages:
-        packages.append(CandidatePackage(
-            name="使用者原牌組",
-            strategy="user_deck",
-            main_deck=base_main,
-            extra_deck=base_extra,
-            added_main=[],
-            added_extra=[],
-        ))
+            on_progress({"stage": "比對起手、目標素材與卡片效果…", "nodes": 0})
+        planner = OpenPlanner(_open_index(runtime.card_db), banlist, base_main, base_extra,
+                              cfg.hand_codes, cfg.init_grave, cfg.goal_codes)
+        generated = planner.propose(planner.start, cfg.init_grave, [], "從起手與終場反查候選",
+                                    is_cancelled, variants=3)
+        if cfg.templates and not is_cancelled():
+            packages.extend(generate_graph_packages(
+                runtime.card_db, _get_graph(runtime), banlist, base_main, base_extra,
+                cfg.hand_codes, cfg.init_grave, cfg.goal_codes))
+    packages = [original] + generated + packages
 
     # Build (package, starting_hand) search states
     states: List[_PackageState] = []
     tested = set()
-    for pkg in packages:
-        if cfg.hand_codes:
+    def enqueue(pkg, starter=None):
+        if starter:
+            hand_variants = [list(starter)]
+        elif cfg.hand_codes:
             hand_variants = [list(cfg.hand_codes)]
         else:
             # Give common starters priority but also test high-level monsters and traps.
-            remaining = Counter(pkg.main_deck) - Counter(cfg.init_grave)
+            remaining = Counter(base_main) - Counter(cfg.init_grave)
+            # Selecting a goal in the UI also adds it to the deck. A goal-only
+            # request must still try the newly discovered starters.
+            if not remaining or set(remaining).issubset(cfg.goal_codes):
+                remaining = Counter(pkg.main_deck) - Counter(cfg.init_grave)
             preferred, others = [], []
             for c in remaining:
                 m = runtime.card_db.get(c)
@@ -560,13 +587,25 @@ def search_all_routes(
             heapq.heappush(st.heap, (0.0, 0, [], []))
             states.append(st)
 
+    for pkg in packages:
+        enqueue(pkg)
+    dynamic_count = 0
+    checked = set()
+    def stats():
+        return {"tested": len(checked), "replanned": dynamic_count,
+                "candidates": len(planner.considered) if planner else 0}
+
+    def report(data):
+        if on_progress:
+            on_progress(dict(data, exploration=stats()))
+
     routes: List[Dict[str, Any]] = []
     seen_route_keys: set = set()
     best_by_field: Dict[Tuple[int, ...], Dict[str, Any]] = {}
     total_nodes_ref = [0]
     visit_cap = max(4, min(cfg.max_routes, 12))
 
-    # In max_board_mode with unlimited nodes, default cap per package slice so rounds stay responsive
+    # Interleave fresh candidate decks with unfinished queues.
     round_num = 0
     while any(st.heap for st in states):
         if is_cancelled():
@@ -576,14 +615,16 @@ def search_all_routes(
         if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
             break
         round_num += 1
-        # Progressive round-robin slice so ALL 7 axes produce results quickly in Round 1, then deepen!
+        # Preserve each deck’s queue across rounds, reserving early turns for feedback.
         if len(states) > 1:
             base_slice = 120 if round_num == 1 else (300 if round_num == 2 else 800)
             if round_num == 1 and not cfg.hand_codes:
                 base_slice = min(24, max(1, cfg.max_nodes // len(states))) if cfg.max_nodes else 24
         else:
             base_slice = 15000 if (max_board_mode and cfg.max_nodes == 0) else 0
-        for idx, st in enumerate(states, 1):
+        if planner and dynamic_count < 12:
+            base_slice = min(base_slice or 24, 24)
+        for idx, st in enumerate(list(states), 1):
             if not st.heap or is_cancelled():
                 continue
             if not max_board_mode and len(routes) >= cfg.max_routes:
@@ -595,11 +636,32 @@ def search_all_routes(
                 slice_budget = min(rem, base_slice) if base_slice > 0 else rem
             else:
                 slice_budget = base_slice
+            checked.add(id(st.pkg))
             _run_package_slice(
                 runtime, st, cfg, max_board_mode, slice_budget, visit_cap,
                 seen_route_keys, best_by_field, routes,
-                is_cancelled, on_progress, t0, total_nodes_ref, idx, len(states), round_num,
+                is_cancelled, report if on_progress else None, t0, total_nodes_ref, idx, len(states), round_num,
             )
+
+            if (planner and dynamic_count < 12 and not is_cancelled()
+                    and (max_board_mode or len(routes) < cfg.max_routes)
+                    and (not cfg.max_nodes or total_nodes_ref[0] < cfg.max_nodes)):
+                # Prioritize new resources and paid costs. Bound CPU work even
+                # when no card fits, e.g. the supplied deck is already full.
+                for (focus, grave), keep in reversed(st.observations.items()):
+                    signature = (tuple(sorted(focus)), tuple(sorted(grave)), tuple(st.hand_codes), tuple(sorted(keep)))
+                    if signature in planner.observed or len(planner.observed) >= 36:
+                        continue
+                    planner.observed.add(signature)
+                    reason = "局面回饋：" + "、".join(runtime.card_db.name_of(c) for c in focus[:4])
+                    proposals = planner.propose(focus, grave, keep, reason, is_cancelled)
+                    if proposals:
+                        revised = proposals[0]
+                        packages.append(revised)
+                        enqueue(revised, st.hand_codes)
+                        dynamic_count += 1
+                        break
+            st.observations.clear()
 
     best_closest: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
     best_metric = -1.0
@@ -608,15 +670,13 @@ def search_all_routes(
             best_metric = st.closest_match
             best_closest = st.closest_snap
 
-    all_added_m: Dict[int, str] = {}
-    all_added_e: Dict[int, str] = {}
-    for p in packages:
-        for c in p.added_main:
-            all_added_m[c] = runtime.card_db.name_of(c)
-        for c in p.added_extra:
-            all_added_e[c] = runtime.card_db.name_of(c)
-
+    first = routes[0] if routes else {}
+    if cfg.auto_bridge and len(base_main) == 60:
+        banned_warnings.append("主牌已滿，未替換指定卡片。")
+    if cfg.auto_bridge and len(base_extra) == 15:
+        banned_warnings.append("額外牌組已滿，未替換指定卡片。可移除部分卡片再探索。")
     return {
+        "exploration": stats(),
         "cancelled": is_cancelled(),
         "budget_hit": bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and any(st.heap for st in states)),
         "mode": "max_endboard" if max_board_mode else "target_goal",
@@ -625,16 +685,16 @@ def search_all_routes(
         "ms": int((time.time() - t0) * 1000),
         "packages_tested": [
             {"name": p.name, "strategy": p.strategy, "rationale": p.rationale, "added_count": len(p.added_main) + len(p.added_extra)}
-            for p in packages
+            for p in packages if id(p) in checked
         ],
         "auto_added": {
-            "main": [{"code": c, "name": n} for c, n in all_added_m.items()],
-            "extra": [{"code": c, "name": n} for c, n in all_added_e.items()],
+            "main": first.get("added_main", []),
+            "extra": first.get("added_extra", []),
         },
         "warnings": banned_warnings + ([ai_note] if ai_note else []),
         "closest": {
             k: [{"code": c, "name": runtime.card_db.name_of(c)} for c in v]
             for k, v in best_closest.items()
         },
-        "error": None if routes else f"已以 MD 規則實測 {len(packages)} 套展開方案（共 {total_nodes_ref[0]} 狀態），尚未找到合法路線。可嘗試提高狀態上限、增加起手或開啟 AI 輔助發想。",
+        "error": None if routes else f"本次搜尋 {len(checked)} 套牌組、{total_nodes_ref[0]} 個狀態，尚未找到符合條件的路線。搜尋範圍有限，可調整條件或增加上限。",
     }
