@@ -99,6 +99,7 @@ class Handler(BaseHTTPRequestHandler):
                 max_routes=int(body.get("max_routes", 10)),
                 max_nodes=int(body.get("max_nodes", 20000)),
                 max_depth=int(body.get("max_depth", 35)),
+                auto_bridge=bool(body.get("auto_bridge", True)),
             )
             with JOBS_LOCK:
                 JOBS[jid] = {

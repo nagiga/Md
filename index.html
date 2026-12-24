@@ -112,6 +112,10 @@
         <option value="0" selected>無限制（手動取消）</option>
       </select>
     </div>
+    <label class="row" style="font-size:13px;cursor:pointer">
+      <input id="autoBridge" type="checkbox" checked style="width:16px;height:16px;margin:0">
+      <span>自動補齊中間展開卡（依本家字段＋泛用橋梁）</span>
+    </label>
     <div class="row">
       <select id="exactMode" class="grow" aria-label="終場比對">
         <option value="0">至少包含目標</option>
@@ -125,8 +129,9 @@
 
   <section id="secResult">
     <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
+    <div id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></div>
     <div id="routeTabs" class="tabs"></div>
-    <div id="routeView" class="list"><small>請先組牌或匯入 .ydk，選好起手與終場後開始搜尋。</small></div>
+    <div id="routeView" class="list"><small>只需選起手與終場即可開搜（已開啟自動補齊中間展開卡），或匯入 .ydk。</small></div>
   </section>
 </main>
 
@@ -382,6 +387,31 @@ $('ydkFile').onchange = async e => {
   e.target.value = '';
 };
 
+
+let lastAutoAdded = { main: [], extra: [] };
+function renderAutoAdded(info){
+  lastAutoAdded = info || { main: [], extra: [] };
+  const all = [
+    ...(lastAutoAdded.main || []).map(x => ({ ...x, extra: false })),
+    ...(lastAutoAdded.extra || []).map(x => ({ ...x, extra: true }))
+  ];
+  const box = $('autoAddedBox');
+  if (!all.length){ box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.innerHTML = '<div class="row"><b class="grow" style="font-size:12px;color:var(--a)">本次自動補齊的中間展開卡（' + all.length + ' 張）</b>'
+    + '<button class="sm" onclick="adoptAutoCards()">＋全部收進牌組</button></div>'
+    + '<div class="board-row">' + all.map(x =>
+        '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
+        + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
+        + '<span>' + esc(x.name) + '</span></div>'
+      ).join('') + '</div>';
+}
+window.adoptAutoCards = function(){
+  for (const c of (lastAutoAdded.main || [])) addToDeck({ ...c, extra: false });
+  for (const c of (lastAutoAdded.extra || [])) addToDeck({ ...c, extra: true });
+  $('progText').textContent = '已將自動補齊的卡片加入你的牌組。';
+};
+
 function renderRoutes(){
   if (!foundRoutes.length){
     $('routeTabs').innerHTML = '';
@@ -420,7 +450,8 @@ $('startBtn').onclick = async () => {
       goal_codes: goals,
       exact: $('exactMode').value === '1',
       max_routes: +$('maxRoutes').value,
-      max_nodes: +$('maxNodes').value
+      max_nodes: +$('maxNodes').value,
+      auto_bridge: $('autoBridge').checked
     })
   }).then(x => x.json());
   currentJob = res.job_id;
@@ -428,6 +459,7 @@ $('startBtn').onclick = async () => {
   pollTimer = setInterval(async () => {
     const st = await fetch('/api/search/' + currentJob).then(x => x.json());
     $('progText').textContent = (st.done ? '搜尋完成：' : '搜尋中… ') + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
+    if (st.auto_added){ renderAutoAdded(st.auto_added); }
     if (st.routes && st.routes.length){ foundRoutes = st.routes; renderRoutes(); }
     if (st.done){
       clearInterval(pollTimer);

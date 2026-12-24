@@ -1,17 +1,150 @@
 """
-solver.py — Multi-Route Replay-Forking Search Engine on top of `ocgcore`.
-Collects ALL distinct winning routes (up to `max_routes`), with canonical
-state deduplication, live progress callback, and instant cancellation.
+solver.py — Multi-Route Replay-Forking Search Engine on top of `ocgcore`,
+with Auto-Bridge deck completion (archetype setcode + verified generic bridges).
 """
 from __future__ import annotations
 
 import heapq
 import time
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from ocg_bridge import OCGCoreRuntime
+from ocg_bridge import CardDB, OCGCoreRuntime
+
+# Verified official passcodes for modular generic bridges
+BRIDGE_FIENDSMITH_MAIN = [
+    60764609,  # 刻印群魔的刻魔鍛冶師
+    98567237,  # 刻魔的詠聖
+    82135803,  # 刻魔 震怒之日
+]
+BRIDGE_FIENDSMITH_EXTRA = [
+    71818935,  # 閉鎖天之月
+    2463794,   # 刻魔的鎮魂棺
+    49867899,  # 刻魔的大聖棺
+    46640168,  # 刻魔 落淚之日
+    27552504,  # 永遠的淑女 貝阿特麗切
+]
+BRIDGE_ROLLBACK_MAIN = [
+    6351147,   # 事務回滾
+    81439173,  # 愚蠢的埋葬
+    35726888,  # 愚蠢的副葬
+    83764718,  # 死者蘇生
+]
+BRIDGE_SKY_GOD_MAIN = [
+    59094601,  # 蘇生的天空神
+]
+BRIDGE_GENERIC_EXTRA = [
+    66011101,  # No.60 刻不知之杜加雷斯
+    54498517,  # 巨大噴流衛星閃靈
+    13533678,  # 衛星閃靈·噴流靈
+    65741786,  # I：P百變萊娜
+    29301450,  # S：P小夜騎士
+    60303245,  # 轉生炎獸 獨角兔
+    24269961,  # 破械神王 閻摩
+]
+
+
+def _extract_setcodes(sc: int) -> Set[int]:
+    out: Set[int] = set()
+    for shift in (0, 16, 32, 48):
+        v = (sc >> shift) & 0xFFFF
+        if v:
+            out.add(v)
+            base = v & 0x0FFF
+            if base:
+                out.add(base)
+    return out
+
+
+def auto_bridge_deck(
+    card_db: CardDB,
+    main_deck: List[int],
+    extra_deck: List[int],
+    hand_codes: List[int],
+    init_grave: List[int],
+    goal_codes: List[int],
+) -> Tuple[List[int], List[int], List[int], List[int]]:
+    """
+    Expands a partial deck with:
+      1. Archetype (setcode) core monsters/extra monsters matching hand/grave/goal.
+      2. Verified generic bridges (Fiendsmith + Beatrice + Rollback / Sky God / Rank-2 / Link).
+    Returns (new_main, new_extra, added_main, added_extra).
+    """
+    new_main = list(main_deck)
+    new_extra = list(extra_deck)
+    main_set = set(new_main)
+    extra_set = set(new_extra)
+    added_main: List[int] = []
+    added_extra: List[int] = []
+
+    def add_card(code: int, force_extra: Optional[bool] = None) -> None:
+        meta = card_db.get(code)
+        is_ex = force_extra if force_extra is not None else (meta.is_extra if meta else False)
+        if is_ex:
+            if code not in extra_set and len(new_extra) < 15:
+                new_extra.append(code)
+                extra_set.add(code)
+                added_extra.append(code)
+        else:
+            if code not in main_set and len(new_main) < 60:
+                new_main.append(code)
+                main_set.add(code)
+                added_main.append(code)
+
+    # 1. Same-archetype (setcode) auto-completion
+    seed_codes = list(dict.fromkeys(hand_codes + init_grave + goal_codes))
+    target_setcodes: Set[int] = set()
+    for scode in seed_codes:
+        m = card_db.get(scode)
+        if m and m.setcode:
+            target_setcodes.update(_extract_setcodes(m.setcode))
+
+    if target_setcodes:
+        arch_main: List[int] = []
+        arch_extra: List[int] = []
+        for cid, m in card_db.cards.items():
+            if not m.setcode:
+                continue
+            if _extract_setcodes(m.setcode) & target_setcodes:
+                if m.is_extra:
+                    if cid not in extra_set:
+                        arch_extra.append(cid)
+                else:
+                    # Prioritize monsters (0x1) & quick-play/normal spells (0x2)
+                    if cid not in main_set and (m.ctype & 0x3):
+                        arch_main.append(cid)
+        for cid in arch_main[:10]:
+            add_card(cid, force_extra=False)
+        for cid in arch_extra[:6]:
+            add_card(cid, force_extra=True)
+
+    # 2. Check if goal contains high-level main-deck boss or Slifer (10000020)
+    has_slifer = 10000020 in goal_codes
+    has_big_main_goal = any(
+        (card_db.get(g) is not None and not card_db.get(g).is_extra and card_db.get(g).level >= 7)
+        for g in goal_codes
+    )
+    has_lv2_starter = any(
+        (card_db.get(h) is not None and card_db.get(h).level == 2)
+        for h in hand_codes
+    )
+
+    if has_slifer:
+        for cid in BRIDGE_SKY_GOD_MAIN:
+            add_card(cid, force_extra=False)
+
+    if has_slifer or has_big_main_goal or len(new_main) < 12:
+        for cid in BRIDGE_ROLLBACK_MAIN + BRIDGE_FIENDSMITH_MAIN:
+            add_card(cid, force_extra=False)
+        for cid in BRIDGE_FIENDSMITH_EXTRA:
+            add_card(cid, force_extra=True)
+
+    if has_lv2_starter or len(new_extra) < 12:
+        for cid in BRIDGE_GENERIC_EXTRA:
+            add_card(cid, force_extra=True)
+
+    return new_main, new_extra, added_main, added_extra
 
 
 def goal_matched_count(field_codes: List[int], goal_codes: List[int]) -> int:
@@ -49,6 +182,7 @@ class SearchConfig:
     max_routes: int = 10
     max_nodes: int = 20000  # 0 = unlimited
     max_depth: int = 35
+    auto_bridge: bool = True
 
 
 def search_all_routes(
@@ -62,12 +196,25 @@ def search_all_routes(
         return {"error": "請至少指定 1 張起手與 1 張終場目標。", "routes": [], "nodes": 0}
     if not runtime.ready:
         return {
-            "error": "尚未偵測到編譯完成的 ocgcore / CardScripts / cards.cdb。請先在本機執行 build_ocgcore.sh（macOS/Linux）或 build_ocgcore.ps1（Windows）。",
+            "error": "尚未偵測到編譯完成的 ocgcore / CardScripts / cards.cdb。",
             "routes": [],
             "nodes": 0,
         }
 
-    # Priority queue items: (score, tie_breaker, action_log, labels_log)
+    eff_main = list(cfg.main_deck)
+    eff_extra = list(cfg.extra_deck)
+    added_main: List[int] = []
+    added_extra: List[int] = []
+    if cfg.auto_bridge:
+        eff_main, eff_extra, added_main, added_extra = auto_bridge_deck(
+            runtime.card_db, eff_main, eff_extra, cfg.hand_codes, cfg.init_grave, cfg.goal_codes
+        )
+
+    auto_added_info = {
+        "main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in added_main],
+        "extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in added_extra],
+    }
+
     heap: List[Tuple[float, int, List[Dict[str, Any]], List[str]]] = []
     order = 0
     heapq.heappush(heap, (0.0, order, [], []))
@@ -86,6 +233,7 @@ def search_all_routes(
                 "routes": routes,
                 "nodes": nodes,
                 "ms": int((time.time() - t0) * 1000),
+                "auto_added": auto_added_info,
                 "closest": closest_snap,
             }
 
@@ -98,10 +246,10 @@ def search_all_routes(
                 "queue_len": len(heap),
                 "routes_found": len(routes),
                 "ms": int((time.time() - t0) * 1000),
+                "auto_added": auto_added_info,
             })
 
-        # Replay deterministically from clean ocgcore session
-        sess = runtime.create_session(cfg.main_deck, cfg.extra_deck, cfg.hand_codes, cfg.init_grave)
+        sess = runtime.create_session(eff_main, eff_extra, cfg.hand_codes, cfg.init_grave)
         try:
             dec = sess.step_until_decision()
             replay_ok = True
@@ -149,7 +297,6 @@ def search_all_routes(
                 order += 1
                 next_log = action_log + [{"resp_type": opt["resp_type"], "resp": opt["resp"]}]
                 next_labels = labels_log + [opt["label"]]
-                # Prioritize shorter lines + more goal cards already on board
                 prio = len(next_log) - matched * 2.5
                 heapq.heappush(heap, (prio, order, next_log, next_labels))
         finally:
@@ -159,9 +306,10 @@ def search_all_routes(
         "routes": routes,
         "nodes": nodes,
         "ms": int((time.time() - t0) * 1000),
+        "auto_added": auto_added_info,
         "closest": {
             k: [{"code": c, "name": runtime.card_db.name_of(c)} for c in v]
             for k, v in closest_snap.items()
         },
-        "error": None if routes else "在目前牌組與起手條件下，ocgcore 未找到達成終場的合法路線。",
+        "error": None if routes else "在目前牌組與自動補牌條件下，ocgcore 未找到達成終場的合法路線。",
     }
