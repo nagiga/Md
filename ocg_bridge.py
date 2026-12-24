@@ -846,6 +846,7 @@ class OCGCoreRuntime:
 class DuelTrace:
     """Per-replay evidence, derived from the core's moves, chains and summon events."""
     def __init__(self, hand):
+        self.draws = []
         self.opening = list(hand)
         self.slots = list(range(len(hand)))
         self.used = {}
@@ -887,6 +888,11 @@ class DuelTrace:
             self.extra.extend(self.pending.values())
             self.links.extend(c for c in self.pending.values() if db.get(c).ctype & 0x4000000)
             self.pending.clear()
+        elif msg == 90 and len(data) >= 2 and data[0] == 0:  # MSG_DRAW
+            count = data[1]
+            if len(data) >= 2 + count * 4:
+                self.draws.extend(c & 0x7fffffff for c in struct.unpack_from(f"<{count}I", data, 2))
+                self.slots.extend([None] * count)
         elif msg == 33 and len(data) >= 2 and data[0] == 0:  # MSG_SHUFFLE_HAND
             # Reassociate unambiguous originals only. Do not count replacement copies.
             cnt = data[1]
@@ -1012,7 +1018,7 @@ class DuelSession:
                 if mtype == MSG_RETRY:
                     self.incomplete = True
                     return None
-                if hasattr(self, "trace") and mtype in (MSG_MOVE, MSG_CHAINING, 63, 33):
+                if hasattr(self, "trace") and mtype in (MSG_MOVE, MSG_CHAINING, 63, 33, 90):
                     self.trace.observe(mtype, payload, self.rt.card_db)
                 if mtype == MSG_SELECT_IDLECMD:
                     last_decision = decode_idle_cmd(payload, self.rt.card_db)
