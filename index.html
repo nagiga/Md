@@ -135,8 +135,15 @@
     </label>
     <label class="row" style="font-size:13px;cursor:pointer">
       <input id="autoBridge" type="checkbox" checked style="width:16px;height:16px;margin:0">
-      <span>全卡池效果圖譜自動發掘（多方案自動補牌）</span>
+      <span>自由探索 · 依起手、終場與實際局面重新選牌</span>
     </label>
+    <div id="openOptions">
+      <label class="row" style="font-size:13px;cursor:pointer">
+        <input id="templates" type="checkbox" style="width:16px;height:16px;margin:0">
+        <span>同時測試預設牌組軸（刻魔、破械等）</span>
+      </label>
+      <small>先試原牌組，再依卡名、效果文字與素材條件補牌。最多依局面重組 12 次，每次從起手重新驗證。搜尋有範圍限制，未找到不代表無解。</small>
+    </div>
     <details style="background:#0d1623;border:1px solid #28405a;border-radius:10px;padding:8px 10px">
       <summary style="cursor:pointer;font-size:13px;color:var(--a)">AI 輔助發想（選填 Gemini / OpenAI API Key）</summary>
       <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">
@@ -171,6 +178,7 @@
   <section id="secResult">
     <div class="row"><h2 class="grow"><span>03</span>已找到的路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
     <div id="warnBox" style="display:none;padding:8px 10px;border-radius:8px;background:#2b2116;border:1px solid #694e2c;color:#ffc47b;font-size:12px"></div>
+    <small id="exploration" aria-live="polite"></small>
     <details id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></details>
     <div id="routeTabs" class="tabs"></div>
     <div id="routeView" class="list"><small>只需選起手與終場即可開搜（已開啟自動補齊中間展開卡），或匯入 .ydk。</small></div>
@@ -215,7 +223,7 @@ async function checkStatus(){
     if (r.ready){
       b.className = 'badge';
       const bl = r.banlist ? ' · MD 禁卡排除 ' + r.banlist.forbidden_count + ' 張' : '';
-      b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
+      b.textContent = (r.version || '') + ' · ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
       loadPool($('filter').value.trim());
     } else {
       b.className = 'badge warn';
@@ -465,8 +473,8 @@ function renderAutoAdded(info){
   const box = $('autoAddedBox');
   if (!all.length){ box.style.display = 'none'; return; }
   box.style.display = 'block';
-  box.innerHTML = '<summary style="cursor:pointer;font-size:12px;color:var(--a);font-weight:700">本次自動補齊的中間展開卡（' + all.length + ' 張，點此展開卡圖）</summary>'
-    + '<div class="row" style="margin-top:6px"><button class="sm" onclick="adoptAutoCards()">＋全部收進我的牌組</button></div>'
+  box.innerHTML = '<summary style="cursor:pointer;font-size:12px;color:var(--a);font-weight:700">此路線測試牌組的候選卡（不一定有用到，共 ' + all.length + ' 張，點此展開卡圖）</summary>'
+    + '<div class="row" style="margin-top:6px"><button class="sm" onclick="adoptAutoCards()">＋加入本路線候選卡</button></div>'
     + '<div class="board-row">' + all.map(x =>
         '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
         + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
@@ -474,9 +482,16 @@ function renderAutoAdded(info){
       ).join('') + '</div>';
 }
 window.adoptAutoCards = function(){
-  for (const c of (lastAutoAdded.main || [])) addToDeck({ ...c, extra: false });
-  for (const c of (lastAutoAdded.extra || [])) addToDeck({ ...c, extra: true });
-  $('progText').textContent = '已將自動補齊的卡片加入你的牌組。';
+  let count = 0;
+  for (const extra of [false, true]){
+    const deck = extra ? extraDeck : mainDeck;
+    for (const c of (extra ? lastAutoAdded.extra : lastAutoAdded.main) || []){
+      if (deck.length >= (extra ? 15 : 60) || deckCountOf(c.code)) continue;
+      addToDeck({ ...c, extra });
+      count++;
+    }
+  }
+  $('progText').textContent = '已加入 ' + count + ' 張新卡，略過已有卡與超出牌組上限的卡。';
 };
 
 let routeViewMode = 'flow';
@@ -497,6 +512,7 @@ function renderRoutes(){
     '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + (r.score_label ? ' · ' + esc(r.score_label) : '') + '（' + r.steps.length + ' 步）</button>'
   ).join('');
   const cur = foundRoutes[selectedRoute];
+  renderAutoAdded({main:cur.added_main || [], extra:cur.added_extra || []});
   const pkgBadge = cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '';
   const viewSwitch = '<div class="view-toggle"><button class="sm ' + (routeViewMode === 'flow' ? 'on' : '') + '" onclick="setRouteView(\'flow\')">視覺流程圖</button><button class="sm ' + (routeViewMode === 'list' ? 'on' : '') + '" onclick="setRouteView(\'list\')">文字步驟</button></div>';
   const boardHtml = cur.final_field.map(x =>
@@ -535,9 +551,11 @@ function renderRoutes(){
 }
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
+$('autoBridge').onchange = () => { $('openOptions').hidden = !$('autoBridge').checked; };
 $('startBtn').onclick = async () => {
   if (!hand.length && !goals.length && !mainDeck.length){ $('progText').textContent = '請至少選擇 1 張起手（可自動排最大終場）或 1 張終場目標。'; return; }
   if (!mainDeck.length && !extraDeck.length && !$('autoBridge').checked){ $('progText').textContent = '未開啟自動補卡時，請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
+  $('exploration').textContent = '';
   foundRoutes = []; selectedRoute = 0; renderRoutes();
   $('startBtn').disabled = true;
   $('cancelBtn').hidden = false;
@@ -561,6 +579,7 @@ $('startBtn').onclick = async () => {
       max_nodes: +$('maxNodes').value,
       md_banlist: $('mdBanlist').checked,
       auto_bridge: $('autoBridge').checked,
+      templates: $('autoBridge').checked && $('templates').checked,
       ai_provider: $('aiProvider').value,
       ai_api_key: $('aiProvider').value ? $('aiKey').value.trim() : '',
       ai_model: ($('aiModel').value.trim() || $('aiModelPreset').value)
@@ -593,7 +612,10 @@ $('startBtn').onclick = async () => {
     } else {
       $('warnBox').style.display = 'none';
     }
-    if (st.auto_added){ renderAutoAdded(st.auto_added); }
+    if (st.exploration) {
+      const e = st.exploration;
+      $('exploration').textContent = '候選卡 ' + e.candidates.toLocaleString() + ' 種 · 已測 ' + e.tested + ' 套牌組 · 依局面重組 ' + e.replanned + ' 次';
+    }
     if ((changed || st.done) && st.routes?.length){
       foundRoutes = st.routes;
       if (selectedRoute >= foundRoutes.length) selectedRoute = 0;

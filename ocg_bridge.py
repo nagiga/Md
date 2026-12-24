@@ -933,6 +933,7 @@ class DuelSession:
 
     def step_until_decision(self) -> Optional[DecisionPoint]:
         self.auto_steps = []
+        self.incomplete = False
         buf = ctypes.create_string_buffer(65536)
         for _ in range(256):
             res = self.lib.process(self.ptr)
@@ -1074,6 +1075,7 @@ class DuelSession:
                     self.send_response({"resp_type": "int", "resp": -1})
                     continue
                 return last_decision
+        self.incomplete = True
         return None
 
     def send_response(self, opt: Dict[str, Any]) -> None:
