@@ -23,10 +23,12 @@ from ocg_bridge import CardDB, OCGCoreRuntime
 
 _GRAPH_CACHE: Dict[int, EffectGraphIndex] = {}
 
-NEGATE_KEYWORDS = ("無效", "無効", "negate")
+import re
+SELF_NEGATE_RE = re.compile(r"(?:效果無效|効果は無効|effects? (?:are|is) negated|無效化(?:並|且)?特殊召喚)", re.IGNORECASE)
+REAL_NEGATE_KEYWORDS = ("發動無效", "発動を無効", "negate the activation", "效果無效並破壞", "効果を無効にし破壊", "negate the effect", "negate that effect", "對手.*無效", "相手.*無効")
 FLOODGATE_KEYWORDS = ("不能特殊召喚", "特殊召喚できない", "不能發動", "発動できない", "cannot activate", "cannot special summon")
-QUICK_KEYWORDS = ("對手回合", "相手ターン", "雙方回合", "お互いのターン", "quick effect", "誘發即時")
-REMOVAL_KEYWORDS = ("破壞", "破壊", "destroy", "除外", "banish", "彈回", "返回手牌", "返回卡組", "裏側", "控制權", "送去墓地", "墓地へ送る", "墓地送")
+QUICK_KEYWORDS = ("對手回合", "相手ターン", "雙方回合", "お互いのターン", "quick effect", "誘發即時", "フリーチェーン")
+REMOVAL_KEYWORDS = ("破壞", "破壊", "destroy", "除外", "banish", "彈回", "返回手牌", "返回卡組", "裏側", "控制權", "送去墓地", "墓地へ送る", "墓地送", "無效", "無効", "negate")
 
 
 def _get_graph(runtime: OCGCoreRuntime) -> EffectGraphIndex:
@@ -57,10 +59,10 @@ def is_win(field_codes: List[int], goal_codes: List[int], exact: bool) -> bool:
 def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, str]:
     """
     Scores an endboard primarily by:
-      1. Disruption count (negates, quick-effect removal/bounce/banish, floodgates, interactive traps/quick-play spells)
-      2. Total monster ATK on field
-      3. Backrow (Spell/Trap zone) count
-      + Extra Deck boss bonus & hand follow-up tie-breaker.
+      1. True opponent-turn disruption count (excluding self-negate restrictions like '效果無效')
+      2. Total monster ATK on field (+6 per 1000 ATK)
+      3. Backrow (Spell/Trap zone) count (+10 each + disruption bonus for Traps/Quick-Plays)
+      4. Multi-monster board presence & Extra Deck Link/Rank/Level boss scaling.
     """
     score = 0.0
     disruptions = 0
@@ -86,47 +88,46 @@ def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, 
             continue
         atk = max(0, int(m.attack or 0))
         total_atk += atk
-        score += (atk / 1000.0) * 4.0
+        score += (atk / 1000.0) * 6.0
         if m.is_extra:
             extra_cnt += 1
-            score += 6.0
+            score += 5.0 + min(max(m.level, 1), 12) * 3.5
 
-        desc_l = (m.desc or "").lower()
-        has_neg = any(k in desc_l for k in NEGATE_KEYWORDS)
-        has_flood = any(k in desc_l for k in FLOODGATE_KEYWORDS)
-        has_quick_rem = any(k in desc_l for k in QUICK_KEYWORDS) and any(k in desc_l for k in REMOVAL_KEYWORDS)
+        clean_desc = SELF_NEGATE_RE.sub("", (m.desc or "")).lower()
+        has_neg = any(re.search(k, clean_desc) for k in REAL_NEGATE_KEYWORDS)
+        has_flood = any(k in clean_desc for k in FLOODGATE_KEYWORDS)
+        has_quick_rem = any(k in clean_desc for k in QUICK_KEYWORDS) and any(k in clean_desc for k in REMOVAL_KEYWORDS)
         if has_neg:
             disruptions += 1
-            score += 25.0
+            score += 28.0
         elif has_flood:
             disruptions += 1
-            score += 22.0
+            score += 24.0
         elif has_quick_rem:
             disruptions += 1
-            score += 20.0
+            score += 24.0
 
     for code in (szone or []):
         backrow_cnt += 1
-        score += 8.0
+        score += 10.0
         m = card_db.get(code)
         if m:
-            desc_l = (m.desc or "").lower()
+            clean_desc = SELF_NEGATE_RE.sub("", (m.desc or "")).lower()
             is_trap_or_qp = bool(m.ctype & 0x4) or bool(m.ctype & 0x10000)
             if is_trap_or_qp and (
-                any(k in desc_l for k in NEGATE_KEYWORDS)
-                or any(k in desc_l for k in REMOVAL_KEYWORDS)
-                or any(k in desc_l for k in FLOODGATE_KEYWORDS)
+                any(re.search(k, clean_desc) for k in REAL_NEGATE_KEYWORDS)
+                or any(k in clean_desc for k in REMOVAL_KEYWORDS)
+                or any(k in clean_desc for k in FLOODGATE_KEYWORDS)
             ):
                 disruptions += 1
-                score += 18.0
+                score += 20.0
 
+    # Multi-monster full board bonus (e.g., 2~5 monsters >> 1 lonely extender)
+    mon_cnt = len(mzone or [])
+    if mon_cnt >= 2:
+        score += (mon_cnt - 1) * 10.0
     score += len(snap.get("hand", [])) * 1.0
     score += min(len(snap.get("grave", [])), 8) * 0.2
-    # Extra Deck synergy bonus so real Extra Deck endboards clearly outrank plain Normal Summons
-    if extra_cnt > 0:
-        score += extra_cnt * 10.0
-    if len(mzone or []) + backrow_cnt >= 2:
-        score += min(len(mzone or []) + backrow_cnt, 5) * 3.0
     label = f"強度 {score:.1f}（{disruptions} 干擾 · {extra_cnt} 額外 · 總攻 {total_atk} · {backrow_cnt} 後台）"
     return round(score, 2), label
 
@@ -213,15 +214,27 @@ def _record_best_endboard(
         if r.get("extra_count", 0) > 0 or len(r.get("final_field", [])) >= 2 or len(r.get("steps", [])) >= 3
     ]
     pool = real_combos if real_combos else all_vals
-    ranked = sorted(
+    ranked_all = sorted(
         pool,
         key=lambda r: (
             -(1 if r.get("extra_count", 0) > 0 else 0),
             -r["score"],
             len(r["steps"]),
         ),
-    )[:max_routes]
-    routes[:] = ranked
+    )
+    # Remove intermediate mid-combo prefixes of any higher-scoring route
+    kept: List[Dict[str, Any]] = []
+    for cand in ranked_all:
+        c_steps = cand["steps"]
+        is_prefix = any(
+            len(c_steps) < len(k["steps"]) and k["steps"][:len(c_steps)] == c_steps
+            for k in kept
+        )
+        if not is_prefix:
+            kept.append(cand)
+            if len(kept) >= max_routes:
+                break
+    routes[:] = kept
     return True
 
 
@@ -367,7 +380,12 @@ def _run_package_slice(
                 continue
             st.seen_visits[sig] = visits + 1
 
-            for opt in dec.options:
+            opts = dec.options
+            if max_board_mode and len(opts) > 1:
+                active_opts = [o for o in opts if not o["label"].startswith(("裡側守備蓋放", "變更表示形式"))]
+                if active_opts:
+                    opts = active_opts
+            for opt in opts:
                 st.order += 1
                 next_log = action_log + [{"resp_type": opt["resp_type"], "resp": opt["resp"]}]
                 opt_code = int(opt.get("code") or (opt.get("codes") or [0])[0] or 0)
