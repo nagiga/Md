@@ -26,6 +26,7 @@
   .grow{flex:1;min-width:0}
   .list{flex:1;overflow:auto;min-height:140px;max-height:460px;border-top:1px solid var(--line)}
   @media(min-width:981px){.list{max-height:none}}
+  #routeView{max-height:none;overflow:visible}
   .item{display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid #1d2b3e;font-size:13px}
   .thumb{width:42px;height:61px;object-fit:cover;border-radius:5px;background:#162436;border:1px solid #2c415c;flex:none;cursor:zoom-in}
   .chip-img{width:22px;height:32px;object-fit:cover;border-radius:3px;background:#162436;flex:none}
@@ -122,15 +123,22 @@
     </label>
     <details style="background:#0d1623;border:1px solid #28405a;border-radius:10px;padding:8px 10px">
       <summary style="cursor:pointer;font-size:13px;color:var(--a)">AI 輔助發想（選填 Gemini / OpenAI API Key）</summary>
-      <div class="row" style="margin-top:8px">
-        <select id="aiProvider" class="grow" aria-label="AI 供應商">
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">
+        <select id="aiProvider" style="width:100%" aria-label="AI 供應商">
           <option value="">關閉（僅用效果圖譜）</option>
           <option value="gemini">Google Gemini API</option>
           <option value="openai">OpenAI API</option>
         </select>
-        <input id="aiModel" class="grow" placeholder="模型（留空用預設）">
+        <select id="aiModelPreset" style="width:100%" aria-label="預設模型">
+          <option value="">使用預設模型（Gemini 2.5 Flash / GPT-4o-mini）</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash（快、免費額度高）</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro（最強推理）</option>
+          <option value="gpt-4o-mini">gpt-4o-mini</option>
+          <option value="gpt-4o">gpt-4o</option>
+        </select>
+        <input id="aiModel" type="text" style="width:100%" placeholder="或手動輸入自訂模型名稱（選填）">
+        <input id="aiKey" type="password" style="width:100%" placeholder="貼上 API Key（僅存於本機瀏覽器，不存伺服器）">
       </div>
-      <input id="aiKey" type="password" style="width:100%;margin-top:6px" placeholder="貼上 API Key（僅存於本機瀏覽器，不存伺服器）">
     </details>
     <div class="row">
       <select id="exactMode" class="grow" aria-label="終場比對">
@@ -145,7 +153,8 @@
 
   <section id="secResult">
     <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
-    <div id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></div>
+    <div id="warnBox" style="display:none;padding:8px 10px;border-radius:8px;background:#2b2116;border:1px solid #694e2c;color:#ffc47b;font-size:12px"></div>
+    <details id="autoAddedBox" style="display:none;padding:8px 10px;border-radius:10px;background:#0d1623;border:1px solid #28405a"></details>
     <div id="routeTabs" class="tabs"></div>
     <div id="routeView" class="list"><small>只需選起手與終場即可開搜（已開啟自動補齊中間展開卡），或匯入 .ydk。</small></div>
   </section>
@@ -415,8 +424,8 @@ function renderAutoAdded(info){
   const box = $('autoAddedBox');
   if (!all.length){ box.style.display = 'none'; return; }
   box.style.display = 'block';
-  box.innerHTML = '<div class="row"><b class="grow" style="font-size:12px;color:var(--a)">本次自動補齊的中間展開卡（' + all.length + ' 張）</b>'
-    + '<button class="sm" onclick="adoptAutoCards()">＋全部收進牌組</button></div>'
+  box.innerHTML = '<summary style="cursor:pointer;font-size:12px;color:var(--a);font-weight:700">本次自動補齊的中間展開卡（' + all.length + ' 張，點此展開卡圖）</summary>'
+    + '<div class="row" style="margin-top:6px"><button class="sm" onclick="adoptAutoCards()">＋全部收進我的牌組</button></div>'
     + '<div class="board-row">' + all.map(x =>
         '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
         + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
@@ -447,7 +456,7 @@ function renderRoutes(){
   $('routeView').innerHTML =
     pkgBadge + '<div style="padding:8px 0"><b>終場陣容：</b><div class="board-row">' + boardHtml + '</div>'
     + '<small>剩餘手牌：' + (cur.final_hand.map(x => esc(x.name)).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => esc(x.name)).join('、') || '無') + '</small></div>'
-    + cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('');
+    + (cur.steps && cur.steps.length ? cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('') : '<div class="step"><i>✓</i><div>起始局面即已達成目標。</div></div>');
 }
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
@@ -473,7 +482,7 @@ $('startBtn').onclick = async () => {
       auto_bridge: $('autoBridge').checked,
       ai_provider: $('aiProvider').value,
       ai_api_key: $('aiKey').value.trim(),
-      ai_model: $('aiModel').value.trim()
+      ai_model: ($('aiModel').value.trim() || $('aiModelPreset').value)
     })
   }).then(x => x.json());
   currentJob = res.job_id;
@@ -481,8 +490,18 @@ $('startBtn').onclick = async () => {
   pollTimer = setInterval(async () => {
     const st = await fetch('/api/search/' + currentJob).then(x => x.json());
     $('progText').textContent = (st.done ? '搜尋完成：' : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
+    if (st.warnings && st.warnings.length){
+      $('warnBox').style.display = 'block';
+      $('warnBox').innerHTML = st.warnings.map(w => '<div>⚠️ ' + esc(w) + '</div>').join('');
+    } else {
+      $('warnBox').style.display = 'none';
+    }
     if (st.auto_added){ renderAutoAdded(st.auto_added); }
-    if (st.routes && st.routes.length){ foundRoutes = st.routes; renderRoutes(); }
+    if (st.routes && st.routes.length){
+      foundRoutes = st.routes;
+      if (selectedRoute >= foundRoutes.length) selectedRoute = 0;
+      renderRoutes();
+    }
     if (st.done){
       clearInterval(pollTimer);
       $('cancelBtn').hidden = true;
@@ -505,8 +524,8 @@ $('copyBtn').onclick = () => {
   $('progText').textContent = '已複製目前路線步驟。';
 };
 
-try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; }catch(e){}
-['aiProvider','aiKey','aiModel'].forEach(id => $(id).addEventListener('change', () => { try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); }catch(e){} }));
+try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
+['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
 checkStatus();
 renderBoxes();
 </script>

@@ -112,6 +112,7 @@ def _search_single_package(
                 "nodes": total_nodes_ref[0],
                 "queue_len": len(heap),
                 "routes_found": len(routes),
+                "routes": list(routes),
                 "ms": int((time.time() - t0) * 1000),
                 "stage": f"驗證 {pkg_idx}/{pkg_total}：{pkg.name}",
             })
@@ -152,6 +153,15 @@ def _search_single_package(
                         "final_grave": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["grave"]],
                         "final_banish": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["banish"]],
                     })
+                    if on_progress:
+                        on_progress({
+                            "nodes": total_nodes_ref[0],
+                            "queue_len": len(heap),
+                            "routes_found": len(routes),
+                            "routes": list(routes),
+                            "ms": int((time.time() - t0) * 1000),
+                            "stage": f"驗證 {pkg_idx}/{pkg_total}：{pkg.name}",
+                        })
                     if len(routes) >= cfg.max_routes:
                         break
                 continue
