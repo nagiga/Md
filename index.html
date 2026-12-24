@@ -7,28 +7,35 @@
 <style>
   *{box-sizing:border-box}
   body{margin:0;background:#0b111a;color:#eaf1fb;font:14px/1.55 "Microsoft JhengHei UI",system-ui,sans-serif;--a:#62e8cb;--dim:#9fb1c8;--line:#26364b}
-  header{display:flex;align-items:center;gap:12px;padding:14px 20px;background:#0f1724;border-bottom:1px solid var(--line);flex-wrap:wrap}
-  header strong{font:800 19px system-ui;color:#fff}
+  header{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#0f1724;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header strong{font:800 18px system-ui;color:#fff}
   .badge{font-size:12px;padding:3px 9px;border-radius:99px;background:#19283c;color:var(--a);border:1px solid #2d4b52}
   .badge.warn{color:#ffc47b;border-color:#694e2c;background:#2b2116}
-  main{display:grid;grid-template-columns:300px 360px 1fr;gap:14px;padding:14px 18px;height:calc(100dvh - 64px);min-height:540px}
-  @media(max-width:980px){main{grid-template-columns:1fr;height:auto}}
+  main{display:grid;grid-template-columns:340px 360px 1fr;gap:14px;padding:14px 16px;height:calc(100dvh - 60px);min-height:540px}
+  @media(max-width:980px){main{grid-template-columns:1fr;height:auto;padding:10px}}
   section{background:#111c2b;border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;min-width:0;overflow:auto}
   h2{margin:0;font-size:16px}
   h2 span{color:var(--a);font:700 12px monospace;margin-right:6px}
-  button,input,select{font:inherit;color:inherit;background:#1a273a;border:1px solid #354760;border-radius:8px;padding:6px 10px}
-  button{cursor:pointer}
+  button,input,select,textarea{font:inherit;color:inherit;background:#1a273a;border:1px solid #354760;border-radius:8px;padding:7px 10px}
+  textarea{width:100%;min-height:92px;resize:vertical;font:12px/1.45 ui-monospace,monospace}
+  button{cursor:pointer;touch-action:manipulation}
   button:hover,.on{border-color:var(--a);color:var(--a);background:#12322f}
   button.primary{background:var(--a);color:#082420;font-weight:700;border:none}
+  button.sm{padding:4px 8px;font-size:12px}
   .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .grow{flex:1;min-width:0}
-  .list{flex:1;overflow:auto;min-height:120px;border-top:1px solid var(--line)}
-  .item{display:flex;align-items:center;gap:8px;padding:7px 4px;border-bottom:1px solid #1d2b3e;font-size:13px}
-  .pick{border:1px dashed #4a627a;border-radius:10px;padding:9px;background:#0d1623;cursor:pointer}
+  .list{flex:1;overflow:auto;min-height:140px;max-height:420px;border-top:1px solid var(--line)}
+  @media(min-width:981px){.list{max-height:none}}
+  .item{display:flex;align-items:center;gap:6px;padding:8px 4px;border-bottom:1px solid #1d2b3e;font-size:13px}
+  .tag{font-size:11px;padding:1px 6px;border-radius:5px;background:#1f3147;color:#9fc5e8;margin-right:4px}
+  .tag.ex{background:#2d2042;color:#d0a8ff}
+  .pick{border:1px dashed #4a627a;border-radius:10px;padding:10px;background:#0d1623;cursor:pointer}
   .pick.active{border-color:var(--a);background:#102b2a}
+  .pick-hd{display:flex;align-items:center;justify-content:space-between;gap:8px}
   .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-  .chip{font-size:12px;padding:3px 8px;border-radius:6px;background:#203249;color:#d6e5f5;cursor:pointer}
+  .chip{font-size:12px;padding:4px 8px;border-radius:6px;background:#203249;color:#d6e5f5;cursor:pointer}
   .tabs{display:flex;gap:6px;flex-wrap:wrap}
+  .banner{font-size:12px;padding:6px 10px;border-radius:8px;background:#12292a;border:1px solid #285754;color:#bff8eb}
   .step{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
   .step i{font-style:normal;width:24px;height:24px;border-radius:50%;background:#163d3a;color:var(--a);display:grid;place-items:center;font-weight:700;flex:none}
   small{color:var(--dim);font-size:12px}
@@ -39,23 +46,51 @@
   <strong>MD OCGCore 多路線展開搜尋器</strong>
   <span id="coreBadge" class="badge">檢查核心中…</span>
   <div class="grow"></div>
-  <button id="loadYdkBtn">匯入 .ydk 牌組</button>
-  <input id="ydkFile" type="file" accept=".ydk" hidden>
+  <button id="togglePasteBtn">貼上 .ydk 文字</button>
+  <button id="loadYdkBtn">匯入 .ydk 檔</button>
+  <input id="ydkFile" type="file" accept=".ydk,text/plain" hidden>
 </header>
 
+<div id="pastePanel" style="display:none;padding:12px 16px;background:#0f1724;border-bottom:1px solid var(--line)">
+  <div class="row" style="margin-bottom:6px">
+    <b class="grow">直接貼上 .ydk 內容（含 #main / #extra）</b>
+    <button id="applyPasteBtn" class="primary sm">解析並載入</button>
+    <button id="closePasteBtn" class="sm">關閉</button>
+  </div>
+  <textarea id="ydkText" placeholder="#main&#10;36326160&#10;73810864&#10;#extra&#10;93672138"></textarea>
+</div>
+
 <main>
-  <section>
-    <div class="row"><h2 class="grow"><span>01</span>已載入牌組</h2><small id="deckStat">主牌 0 · 額外 0</small></div>
-    <input id="filter" type="search" placeholder="篩選牌組內卡名或卡號">
-    <div id="deckList" class="list"></div>
+  <section id="secCards">
+    <div class="row">
+      <h2 class="grow"><span>01</span>選卡與牌組</h2>
+      <small id="deckStat">主牌 0 · 額外 0</small>
+      <button id="clearDeckBtn" class="sm">清空牌組</button>
+    </div>
+    <div class="tabs">
+      <button id="tabPool" class="on grow">全卡池搜尋</button>
+      <button id="tabDeck" class="grow">已載入牌組 (<span id="deckCnt">0</span>)</button>
+    </div>
+    <div id="targetBanner" class="banner">目前選取目標：<b>起手</b>（點卡片「＋目標」直接加入並同步收進牌組）</div>
+    <input id="filter" type="search" placeholder="輸入英文卡名或卡號（如 Live Twin / 36326160）">
+    <div id="cardList" class="list"><small>請輸入卡名或卡號搜尋，或切到「已載入牌組」。</small></div>
   </section>
 
-  <section>
-    <div class="row"><h2 class="grow"><span>02</span>起手與終場條件</h2><button id="clearSel">重設</button></div>
-    <small>先點選下方區域，再點左側卡片加入。</small>
-    <div id="boxHand" class="pick active"><b>起手（1～5 張）</b><div id="chipsHand" class="chips"></div></div>
-    <div id="boxGrave" class="pick"><b>起始墓地（選填）</b><div id="chipsGrave" class="chips"></div></div>
-    <div id="boxGoal" class="pick"><b>終場目標（1～6 張）</b><div id="chipsGoal" class="chips"></div></div>
+  <section id="secCond">
+    <div class="row"><h2 class="grow"><span>02</span>起手與終場條件</h2><button id="clearSel" class="sm">重設</button></div>
+    <small>點下方任一格切換加入目標（手機會自動跳到 01 選卡區）。</small>
+    <div id="boxHand" class="pick active">
+      <div class="pick-hd"><b>起手（1～5 張）</b><button class="sm" onclick="event.stopPropagation();focusBox('hand',true)">＋去選卡</button></div>
+      <div id="chipsHand" class="chips"></div>
+    </div>
+    <div id="boxGrave" class="pick">
+      <div class="pick-hd"><b>起始墓地（選填）</b><button class="sm" onclick="event.stopPropagation();focusBox('grave',true)">＋去選卡</button></div>
+      <div id="chipsGrave" class="chips"></div>
+    </div>
+    <div id="boxGoal" class="pick">
+      <div class="pick-hd"><b>終場目標（1～6 張）</b><button class="sm" onclick="event.stopPropagation();focusBox('goal',true)">＋去選卡</button></div>
+      <div id="chipsGoal" class="chips"></div>
+    </div>
     <div class="row">
       <select id="maxRoutes" class="grow" aria-label="最多路線數">
         <option value="5">最多列出 5 條路線</option>
@@ -80,59 +115,174 @@
     <small id="progText"></small>
   </section>
 
-  <section>
-    <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="copyBtn">複製目前路線</button></div>
+  <section id="secResult">
+    <div class="row"><h2 class="grow"><span>03</span>全部可行路線（ocgcore 實測）</h2><button id="copyBtn" class="sm">複製目前路線</button></div>
     <div id="routeTabs" class="tabs"></div>
-    <div id="routeView" class="list"><small>請先匯入 .ydk 牌組、選取起手與終場後開始搜尋。</small></div>
+    <div id="routeView" class="list"><small>請先組牌或匯入 .ydk，選好起手與終場後開始搜尋。</small></div>
   </section>
 </main>
 
 <script>
 const $ = id => document.getElementById(id);
 let mainDeck = [], extraDeck = [], hand = [], initGrave = [], goals = [];
-let activeBox = 'hand', currentJob = null, pollTimer = null, foundRoutes = [], selectedRoute = 0;
+let cardCache = new Map();
+let activeBox = 'hand', leftTab = 'pool';
+let currentJob = null, pollTimer = null, searchTimer = null;
+let foundRoutes = [], selectedRoute = 0, poolResults = [];
+
+const BOX_LABEL = { hand: '起手', grave: '起始墓地', goal: '終場目標' };
+
+function esc(s){
+  return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
 
 async function checkStatus(){
-  const r = await fetch('/api/status').then(x => x.json());
-  const b = $('coreBadge');
-  if (r.ready){
-    b.className = 'badge';
-    b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡';
-  } else {
-    b.className = 'badge warn';
-    b.textContent = '尚未編譯 ocgcore（請先執行 build_ocgcore 腳本）';
+  try {
+    const r = await fetch('/api/status').then(x => x.json());
+    const b = $('coreBadge');
+    if (r.ready){
+      b.className = 'badge';
+      b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡';
+      loadPool('');
+    } else {
+      b.className = 'badge warn';
+      b.textContent = '尚未編譯 ocgcore';
+    }
+  } catch (e) {
+    $('coreBadge').className = 'badge warn';
+    $('coreBadge').textContent = '無法連線伺服器';
   }
 }
 
-function renderDeck(){
+async function loadPool(q){
+  try {
+    const res = await fetch('/api/cards?q=' + encodeURIComponent(q)).then(x => x.json());
+    poolResults = res.cards || [];
+    for (const c of poolResults) cardCache.set(c.code, c);
+    if (leftTab === 'pool') renderList();
+  } catch (e) {}
+}
+
+function deckCountOf(code){
+  return mainDeck.filter(c => c.code === code).length + extraDeck.filter(c => c.code === code).length;
+}
+
+function addToDeck(card){
+  cardCache.set(card.code, card);
+  const target = card.extra ? extraDeck : mainDeck;
+  if (deckCountOf(card.code) >= 3) return;
+  target.push({ code: card.code, name: card.name, extra: !!card.extra });
+  updateDeckStats();
+  renderList();
+}
+
+function removeFromDeck(code){
+  let idx = mainDeck.findIndex(c => c.code === code);
+  if (idx >= 0) mainDeck.splice(idx, 1);
+  else {
+    idx = extraDeck.findIndex(c => c.code === code);
+    if (idx >= 0) extraDeck.splice(idx, 1);
+  }
+  updateDeckStats();
+  renderList();
+}
+
+function updateDeckStats(){
+  $('deckStat').textContent = '主牌 ' + mainDeck.length + ' · 額外 ' + extraDeck.length;
+  $('deckCnt').textContent = String(mainDeck.length + extraDeck.length);
+}
+
+function renderList(){
+  updateDeckStats();
+  if (leftTab === 'pool'){
+    if (!poolResults.length){
+      $('cardList').innerHTML = '<small>找不到符合卡片，請試英文關鍵字或 8 碼卡號（例如 36326160）。</small>';
+      return;
+    }
+    $('cardList').innerHTML = poolResults.map(c => {
+      const cnt = deckCountOf(c.code);
+      return '<div class="item">'
+        + '<div class="grow"><span class="tag ' + (c.extra ? 'ex' : '') + '">' + (c.extra ? '額外' : '主牌') + '</span>'
+        + '<b>' + esc(c.name) + '</b><br><small>' + c.code + (cnt ? ' · 牌組內 ×' + cnt : '') + '</small></div>'
+        + '<button class="sm" onclick="addDeckByCode(' + c.code + ')">＋牌組</button>'
+        + '<button class="sm primary" onclick="addPick(' + c.code + ')">＋' + BOX_LABEL[activeBox] + '</button>'
+        + '</div>';
+    }).join('');
+    return;
+  }
   const q = $('filter').value.trim().toLowerCase();
   const seen = new Map();
-  for (let c of [...mainDeck, ...extraDeck]) if (!seen.has(c.code)) seen.set(c.code, c);
+  for (const c of [...mainDeck, ...extraDeck]){
+    if (!seen.has(c.code)) seen.set(c.code, c);
+  }
   const arr = [...seen.values()].filter(c => !q || c.name.toLowerCase().includes(q) || String(c.code).includes(q));
-  $('deckStat').textContent = '主牌 ' + mainDeck.length + ' · 額外 ' + extraDeck.length;
-  $('deckList').innerHTML = arr.map(c =>
-    '<div class="item"><div class="grow"><b>' + c.name + '</b><br><small>' + c.code + '</small></div><button onclick="addPick(' + c.code + ')">＋</button></div>'
-  ).join('') || '<small>尚未匯入 .ydk</small>';
+  if (!arr.length){
+    $('cardList').innerHTML = '<small>牌組目前是空的。可切到「全卡池搜尋」直接組牌，或點上方「貼上 .ydk 文字」。</small>';
+    return;
+  }
+  $('cardList').innerHTML = arr.map(c => {
+    const cnt = deckCountOf(c.code);
+    return '<div class="item">'
+      + '<div class="grow"><span class="tag ' + (c.extra ? 'ex' : '') + '">' + (c.extra ? '額外' : '主牌') + '</span>'
+      + '<b>' + esc(c.name) + '</b><br><small>' + c.code + ' · ×' + cnt + '</small></div>'
+      + '<button class="sm" onclick="rmDeckByCode(' + c.code + ')">－</button>'
+      + '<button class="sm primary" onclick="addPick(' + c.code + ')">＋' + BOX_LABEL[activeBox] + '</button>'
+      + '</div>';
+  }).join('');
 }
 
 function nameOf(code){
-  const f = [...mainDeck, ...extraDeck].find(c => c.code === code);
+  const f = cardCache.get(code) || [...mainDeck, ...extraDeck].find(c => c.code === code);
   return f ? f.name : String(code);
 }
 
 function renderBoxes(){
-  for (let [k, el, chips, arr] of [['hand', 'boxHand', 'chipsHand', hand], ['grave', 'boxGrave', 'chipsGrave', initGrave], ['goal', 'boxGoal', 'chipsGoal', goals]]){
+  $('targetBanner').innerHTML = '目前選取目標：<b>' + BOX_LABEL[activeBox] + '</b>（點卡片「＋' + BOX_LABEL[activeBox] + '」直接加入並自動收進牌組）';
+  for (const [k, el, chips, arr] of [['hand', 'boxHand', 'chipsHand', hand], ['grave', 'boxGrave', 'chipsGrave', initGrave], ['goal', 'boxGoal', 'chipsGoal', goals]]){
     $(el).className = 'pick' + (activeBox === k ? ' active' : '');
-    $(chips).innerHTML = arr.map((c, idx) => '<span class="chip" onclick="event.stopPropagation();rmPick(\'' + k + '\',' + idx + ')">' + nameOf(c) + ' ×</span>').join('') || '<small>點擊左側卡片加入</small>';
+    $(chips).innerHTML = arr.map((c, idx) =>
+      '<span class="chip" onclick="event.stopPropagation();rmPick(\'' + k + '\',' + idx + ')">' + esc(nameOf(c)) + ' ×</span>'
+    ).join('') || '<small>點「＋去選卡」或在 01 區點加入</small>';
   }
+  renderList();
 }
+
+window.focusBox = function(k, scrollToCards){
+  activeBox = k;
+  renderBoxes();
+  if (scrollToCards || window.innerWidth <= 980){
+    $('secCards').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => $('filter').focus(), 250);
+  }
+};
+
+window.addDeckByCode = function(code){
+  const c = cardCache.get(code) || { code, name: nameOf(code), extra: false };
+  addToDeck(c);
+};
+
+window.rmDeckByCode = function(code){
+  removeFromDeck(code);
+};
 
 window.addPick = function(code){
   const arr = activeBox === 'hand' ? hand : activeBox === 'grave' ? initGrave : goals;
-  if (arr.length >= 6) return;
+  const maxLen = activeBox === 'hand' ? 5 : 6;
+  if (arr.length >= maxLen){
+    $('progText').textContent = BOX_LABEL[activeBox] + '最多可選 ' + maxLen + ' 張。';
+    return;
+  }
+  const card = cardCache.get(code) || [...mainDeck, ...extraDeck].find(c => c.code === code) || { code, name: String(code), extra: false };
+  cardCache.set(code, card);
+  const needed = arr.filter(x => x === code).length + 1;
+  while (deckCountOf(code) < Math.min(needed, 3)){
+    (card.extra ? extraDeck : mainDeck).push({ code: card.code, name: card.name, extra: !!card.extra });
+  }
   arr.push(code);
+  $('progText').textContent = '已加入' + BOX_LABEL[activeBox] + '：' + card.name;
   renderBoxes();
 };
+
 window.rmPick = function(k, idx){
   const arr = k === 'hand' ? hand : k === 'grave' ? initGrave : goals;
   arr.splice(idx, 1);
@@ -141,19 +291,70 @@ window.rmPick = function(k, idx){
 
 ['hand', 'grave', 'goal'].forEach(k => {
   const id = k === 'hand' ? 'boxHand' : k === 'grave' ? 'boxGrave' : 'boxGoal';
-  $(id).onclick = () => { activeBox = k; renderBoxes(); };
+  $(id).onclick = () => focusBox(k, false);
 });
-$('filter').oninput = renderDeck;
+
+$('tabPool').onclick = () => {
+  leftTab = 'pool';
+  $('tabPool').classList.add('on');
+  $('tabDeck').classList.remove('on');
+  $('filter').placeholder = '輸入英文卡名或卡號（如 Live Twin / 36326160）';
+  loadPool($('filter').value.trim());
+  renderList();
+};
+$('tabDeck').onclick = () => {
+  leftTab = 'deck';
+  $('tabDeck').classList.add('on');
+  $('tabPool').classList.remove('on');
+  $('filter').placeholder = '篩選已載入牌組內的卡片';
+  renderList();
+};
+
+$('filter').oninput = () => {
+  if (leftTab === 'pool'){
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadPool($('filter').value.trim()), 200);
+  } else {
+    renderList();
+  }
+};
+
 $('clearSel').onclick = () => { hand = []; initGrave = []; goals = []; renderBoxes(); };
+$('clearDeckBtn').onclick = () => { mainDeck = []; extraDeck = []; hand = []; initGrave = []; goals = []; renderBoxes(); };
+
+async function applyYdkText(text){
+  const res = await fetch('/api/parse_ydk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  }).then(x => x.json());
+  mainDeck = (res.main || []).map(c => ({ ...c, extra: false }));
+  extraDeck = (res.extra || []).map(c => ({ ...c, extra: true }));
+  for (const c of [...mainDeck, ...extraDeck]) cardCache.set(c.code, c);
+  hand = []; initGrave = []; goals = [];
+  leftTab = 'deck';
+  $('tabDeck').classList.add('on');
+  $('tabPool').classList.remove('on');
+  $('progText').textContent = '已載入牌組：主牌 ' + mainDeck.length + ' 張、額外 ' + extraDeck.length + ' 張。';
+  renderBoxes();
+}
+
+$('togglePasteBtn').onclick = () => {
+  const p = $('pastePanel');
+  p.style.display = p.style.display === 'none' ? 'block' : 'none';
+};
+$('closePasteBtn').onclick = () => { $('pastePanel').style.display = 'none'; };
+$('applyPasteBtn').onclick = async () => {
+  const txt = $('ydkText').value.trim();
+  if (!txt) return;
+  await applyYdkText(txt);
+  $('pastePanel').style.display = 'none';
+};
 
 $('loadYdkBtn').onclick = () => $('ydkFile').click();
 $('ydkFile').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  const text = await f.text();
-  const res = await fetch('/api/parse_ydk', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ text }) }).then(x => x.json());
-  mainDeck = res.main; extraDeck = res.extra;
-  hand = []; initGrave = []; goals = [];
-  renderDeck(); renderBoxes();
+  await applyYdkText(await f.text());
   e.target.value = '';
 };
 
@@ -167,20 +368,21 @@ function renderRoutes(){
   ).join('');
   const cur = foundRoutes[selectedRoute];
   $('routeView').innerHTML =
-    '<div style="padding:8px 0"><b>終場：' + cur.final_field.map(x => x.name).join(' ＋ ') + '</b><br>'
-    + '<small>剩餘手牌：' + (cur.final_hand.map(x => x.name).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => x.name).join('、') || '無') + '</small></div>'
-    + cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + s + '</div></div>').join('');
+    '<div style="padding:8px 0"><b>終場：' + cur.final_field.map(x => esc(x.name)).join(' ＋ ') + '</b><br>'
+    + '<small>剩餘手牌：' + (cur.final_hand.map(x => esc(x.name)).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => esc(x.name)).join('、') || '無') + '</small></div>'
+    + cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('');
 }
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
 $('startBtn').onclick = async () => {
-  if (!mainDeck.length){ $('progText').textContent = '請先匯入 .ydk 牌組。'; return; }
+  if (!mainDeck.length && !extraDeck.length){ $('progText').textContent = '請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
   if (!hand.length || !goals.length){ $('progText').textContent = '請至少選擇 1 張起手與 1 張終場。'; return; }
   foundRoutes = []; selectedRoute = 0; renderRoutes();
   $('cancelBtn').hidden = false;
   $('progText').textContent = '已送出搜尋任務…';
+  if (window.innerWidth <= 980) $('secResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
   const res = await fetch('/api/search', {
-    method:'POST', headers:{'Content-Type':'application/json'},
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       main_deck: mainDeck.map(c => c.code),
       extra_deck: extraDeck.map(c => c.code),
@@ -202,14 +404,14 @@ $('startBtn').onclick = async () => {
       clearInterval(pollTimer);
       $('cancelBtn').hidden = true;
       if (!st.routes?.length && st.error){
-        $('routeView').innerHTML = '<p style="color:#ffc47b">' + st.error + '</p>';
+        $('routeView').innerHTML = '<p style="color:#ffc47b">' + esc(st.error) + '</p>';
       }
     }
   }, 400);
 };
 
 $('cancelBtn').onclick = async () => {
-  if (currentJob) await fetch('/api/search/' + currentJob + '/cancel', { method:'POST' });
+  if (currentJob) await fetch('/api/search/' + currentJob + '/cancel', { method: 'POST' });
 };
 
 $('copyBtn').onclick = () => {
