@@ -789,13 +789,16 @@ class OpenPlanner:
             for score, code in ranked:
                 card = self.i.db.get(code)
                 kind = card.ctype & (0x40 | 0x2000 | 0x800000 | 0x4000000)
+                # Reserve different Link ratings instead of ten near-identical Link-2s.
+                if kind == 0x4000000:
+                    kind = (kind, card.level)
                 if kind and kind not in mechanics and score > 0:
                     diverse.append(code)
                     mechanics.add(kind)
             main, extra = self.main.copy(), self.extra.copy()
             used = set(main + extra)
             main_limit = min(60, len(self.main) + 12)
-            extra_limit = min(15, len(self.extra) + 10)
+            extra_limit = 15
             for code in list(keep) + diverse + [c for _, c in ranked]:
                 if code in used or code not in self.i.tags or (self.ban and not self.ban.is_legal(code)):
                     continue

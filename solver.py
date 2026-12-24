@@ -158,13 +158,15 @@ class SearchConfig:
     exact: bool = False
     max_routes: int = 10
     max_nodes: int = 20000  # 0 = unlimited (multi-round deepening)
-    max_depth: int = 90
+    max_depth: int = 0  # Optional caller-supplied decision budget, not a Link limit.
     md_banlist: bool = True
     auto_bridge: bool = True
     ai_provider: str = ""   # "", "gemini", "openai"
     ai_api_key: str = ""
     ai_model: str = ""
     templates: bool = False
+    require_hand: bool = True
+    prefer_links: bool = True
 
 
 @dataclass
@@ -176,6 +178,8 @@ class _PackageState:
     seen_visits: Dict[Tuple, int] = field(default_factory=dict)
     closest_snap: Dict[str, List[int]] = field(default_factory=dict)
     closest_match: float = -1.0
+    max_links: int = 0
+    max_used: int = 0
     observations: dict = field(default_factory=dict)
 
 
@@ -210,14 +214,13 @@ def _record_best_endboard(
     fkey = tuple(sorted(x["code"] for x in route_obj["final_field"]))
     if not fkey:
         return False
-    prev = best_by_field.get(fkey)
-    if prev is not None and (
-        prev["score"] > route_obj["score"]
-        or (prev["score"] == route_obj["score"] and len(prev["steps"]) <= len(route_obj["steps"]))
-    ):
-        return False
     def rank(r):
-        return (-int(r.get("extra_count", 0) > 0), -r["score"], len(r["steps"]))
+        depth = r.get("link_count", 0) if r.get("prefer_links") else 0
+        return (-depth, -int(r.get("extra_count", 0) > 0), -r["score"], len(r["steps"]))
+
+    prev = best_by_field.get(fkey)
+    if prev is not None and rank(prev) <= rank(route_obj):
+        return False
 
     best_by_field[fkey] = route_obj
     # Keep lower-ranked boards for future prefix comparisons, but avoid a
@@ -300,6 +303,7 @@ def _run_package_slice(
         sess = runtime.create_session(pkg.main_deck, pkg.extra_deck, st.hand_codes, cfg.init_grave)
         try:
             dec = sess.step_until_decision()
+            trace = getattr(sess, "trace", None)
             replay_ok = True
             full_rich_labels: List[Dict[str, Any]] = list(getattr(sess, "auto_steps", []) or [])
             for idx_act, act in enumerate(action_log):
@@ -308,9 +312,21 @@ def _run_package_slice(
                 if dec is None:
                     replay_ok = False
                     break
+                # A shuffled deck can change which card an option index denotes.
+                # Discard a divergent replay instead of displaying the old action.
                 if idx_act < len(labels_log):
                     lbl_item = labels_log[idx_act]
+                    if isinstance(lbl_item, dict) and not any(
+                        opt.get("resp") == act["resp"] and opt.get("resp_type") == act["resp_type"]
+                        and opt.get("label") == lbl_item["label"]
+                        and (opt.get("code") or (opt.get("codes") or [0])[0] or 0) == lbl_item["code"]
+                        for opt in dec.options
+                    ):
+                        replay_ok = False
+                        break
                     full_rich_labels.append(lbl_item if isinstance(lbl_item, dict) else {"label": str(lbl_item), "code": 0, "codes": []})
+                if trace is not None:
+                    trace.step = len(full_rich_labels)
                 sess.send_response(act)
                 dec = sess.step_until_decision()
                 full_rich_labels.extend(getattr(sess, "auto_steps", []) or [])
@@ -323,6 +339,26 @@ def _run_package_slice(
             settled = dec is None or dec.msg_type == 11
             if getattr(sess, "incomplete", False):
                 continue
+            if trace is not None:
+                uses = list(trace.used.values())
+                links = list(trace.links)
+            else:
+                # Snapshot-only adapters lack the native movement log.
+                spent = Counter(st.hand_codes) - Counter(snap["hand"])
+                uses = [dict(code=c, action="離開手牌", step=0) for c in spent.elements()]
+                links = []
+            used_ok = not cfg.require_hand or not cfg.hand_codes or len(uses) == len(st.hand_codes)
+            eligible = settled and used_ok
+            if settled:
+                st.max_used = max(st.max_used, len(uses))
+                if used_ok:
+                    st.max_links = max(st.max_links, len(links))
+            evidence = {
+                "hand_usage": [dict(u, name=runtime.card_db.name_of(u["code"])) for u in uses],
+                "link_count": len(links),
+                "link_path": [runtime.card_db.name_of(c) for c in links],
+                "prefer_links": cfg.prefer_links,
+            }
             if (settled and action_log and pkg.strategy in ("user_deck", "open")
                     and cfg.auto_bridge and len(st.observations) < 8):
                 field_codes = snap.get("mzone", snap["field"])
@@ -342,16 +378,17 @@ def _run_package_slice(
                 if bscore > st.closest_match:
                     st.closest_match = bscore
                     st.closest_snap = snap
-                if settled and snap["field"] and action_log:
+                if eligible and snap["field"] and action_log:
                     used_extra_codes = {
                         int(s["code"]) for s in (full_rich_labels or labels_log)
                         if isinstance(s, dict) and s.get("code") and (cm := runtime.card_db.get(int(s["code"]))) and cm.is_extra
                     }
                     field_extra_cnt = sum(1 for c in snap["field"] if (m := runtime.card_db.get(c)) and m.is_extra)
-                    extra_used_cnt = max(len(used_extra_codes), field_extra_cnt)
+                    extra_used_cnt = len(trace.extra) if trace is not None else max(len(used_extra_codes), field_extra_cnt)
                     bscore_adj = round(bscore + min(extra_used_cnt, 15) * 2.0, 2)
-                    blabel_adj = blabel.replace(f"強度 {bscore:.1f}（", f"強度 {bscore_adj:.1f}（動用 {extra_used_cnt} 額外 · ")
+                    blabel_adj = blabel.replace(f"強度 {bscore:.1f}（", f"強度 {bscore_adj:.1f}（額外登場 {extra_used_cnt} 次 · ")
                     route_obj = {
+                        **evidence,
                         "package_name": pkg.name,
                         "strategy": pkg.strategy,
                         "rationale": pkg.rationale,
@@ -386,11 +423,12 @@ def _run_package_slice(
                     st.closest_match = float(matched)
                     st.closest_snap = snap
 
-                if settled and is_win(snap["field"], cfg.goal_codes, cfg.exact):
+                if eligible and is_win(snap["field"], cfg.goal_codes, cfg.exact):
                     rkey = (tuple(st.hand_codes), tuple(step_texts))
                     if rkey not in seen_route_keys:
                         seen_route_keys.add(rkey)
                         routes.append({
+                            **evidence,
                             "package_name": pkg.name,
                             "strategy": pkg.strategy,
                             "rationale": pkg.rationale,
@@ -417,12 +455,18 @@ def _run_package_slice(
                             break
                     continue
 
-            if dec is None or len(action_log) >= cfg.max_depth:
+            if dec is None or (cfg.max_depth > 0 and len(action_log) >= cfg.max_depth):
                 continue
 
-            # Only deduplicate at MSG_SELECT_IDLECMD (11) — NEVER mid-summon (MSG_SELECT_UNSELECT_CARD) or mid-trigger!
+            # Reject repeated identical prompt loops without limiting completed summons.
+            if dec.msg_type != 11 and len(action_log) >= 8:
+                tail = action_log[-8:]
+                if tail[:2] * 4 == tail and labels_log[-8:-6] * 4 == labels_log[-8:]:
+                    continue
+            # Deduplicate stable boards with the same zones and available commands.
             if dec.msg_type == 11:
-                sig = (state_signature(snap, dec.msg_type), tuple(
+                sig = (state_signature(snap, dec.msg_type), tuple(sorted(trace.used)) if trace else (),
+                       tuple(getattr(sess, "monster_slots", ())), tuple(
                     (o.get("cmd"), o.get("code"), o.get("desc"), o.get("loc"), o.get("seq"))
                     for o in dec.options))
                 visits = st.seen_visits.get(sig, 0)
@@ -462,6 +506,16 @@ def _run_package_slice(
                     prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
                     if opt_code in cfg.goal_codes:
                         prio -= 12
+                if cfg.require_hand and cfg.hand_codes and not used_ok:
+                    prio -= 25 * len(uses)
+                    if opt_code in cfg.hand_codes and opt.get("loc") == 2 and opt.get("cmd") in (0, 1, 5):
+                        prio -= 32
+                if cfg.prefer_links:
+                    prio -= 32 * len(links)
+                    if opt.get("cmd") == 1 and opt.get("loc") == 64:
+                        meta = runtime.card_db.get(opt_code)
+                        if meta and meta.ctype & 0x4000000:
+                            prio -= 18
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
             sess.close()
@@ -592,7 +646,9 @@ def search_all_routes(
     dynamic_count = 0
     checked = set()
     def stats():
-        return {"tested": len(checked), "replanned": dynamic_count,
+        return {"max_links": max((st.max_links for st in states), default=0),
+                "max_used": max((st.max_used for st in states), default=0),
+                "tested": len(checked), "replanned": dynamic_count,
                 "candidates": len(planner.considered) if planner else 0}
 
     def report(data):
@@ -671,6 +727,13 @@ def search_all_routes(
             best_closest = st.closest_snap
 
     first = routes[0] if routes else {}
+    detail = ""
+    if not routes and cfg.require_hand and cfg.hand_codes and stats()["max_used"] < len(cfg.hand_codes):
+        detail = f"未確認指定起手全部參與（最多 {stats()['max_used']}/{len(cfg.hand_codes)} 張）。"
+    budget_hit = bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and any(st.heap for st in states))
+    stop_reason = ("cancelled" if is_cancelled() else
+                   "routes" if not max_board_mode and len(routes) >= cfg.max_routes else
+                   "budget" if budget_hit else "frontier")
     if cfg.auto_bridge and len(base_main) == 60:
         banned_warnings.append("主牌已滿，未替換指定卡片。")
     if cfg.auto_bridge and len(base_extra) == 15:
@@ -678,7 +741,8 @@ def search_all_routes(
     return {
         "exploration": stats(),
         "cancelled": is_cancelled(),
-        "budget_hit": bool(cfg.max_nodes and total_nodes_ref[0] >= cfg.max_nodes and any(st.heap for st in states)),
+        "budget_hit": stop_reason == "budget",
+        "stop_reason": stop_reason,
         "mode": "max_endboard" if max_board_mode else "target_goal",
         "routes": routes,
         "nodes": total_nodes_ref[0],
@@ -696,5 +760,5 @@ def search_all_routes(
             k: [{"code": c, "name": runtime.card_db.name_of(c)} for c in v]
             for k, v in best_closest.items()
         },
-        "error": None if routes else f"本次搜尋 {len(checked)} 套牌組、{total_nodes_ref[0]} 個狀態，尚未找到符合條件的路線。搜尋範圍有限，可調整條件或增加上限。",
+        "error": None if routes else detail + f"本次搜尋 {len(checked)} 套牌組、{total_nodes_ref[0]} 個狀態，尚未找到符合條件的路線。搜尋範圍有限，可調整條件或增加上限。",
     }

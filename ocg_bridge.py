@@ -434,7 +434,7 @@ def decode_place(buf: bytes) -> DecisionPoint:
     player = r.u8()
     count = r.u8()
     flag_mask = r.u32()
-    # Pick first valid open zone bit (bit == 0 means available)
+    # A zero bit means this zone is available.
     options = []
     for loc, base_shift in ((LOCATION_MZONE, 0), (LOCATION_SZONE, 8)):
         for seq in range(7 if loc == LOCATION_MZONE else 5):
@@ -444,8 +444,6 @@ def decode_place(buf: bytes) -> DecisionPoint:
                     "resp_type": "bytes",
                     "resp": bytes([player, loc, seq]),
                 })
-                if len(options) >= 2:
-                    break
         if options:
             break
     if not options:
@@ -478,18 +476,14 @@ def decode_select_unselect_card(buf: bytes, card_db: CardDB) -> DecisionPoint:
     options: List[Dict[str, Any]] = []
     if finishable:
         options.append({"label": "確認素材完成召喚", "resp_type": "int", "resp": -1, "_finishable": True})
-    else:
-        seen_mat_codes = set()
-        for c in select_cards[:12]:
-            if c["code"] in seen_mat_codes:
-                continue
-            seen_mat_codes.add(c["code"])
-            options.append({
-                "label": f"選取素材：{c['name']}",
-                "code": c["code"],
-                "resp_type": "bytes",
-                "resp": bytes([1, c["idx"]]),
-            })
+    # Finishable also permits taking more materials. The zone matters for arrows.
+    for c in select_cards:
+        options.append({
+            "label": f"選取素材：{c['name']}",
+            "code": c["code"], "loc": c["loc"], "seq": c["seq"],
+            "resp_type": "bytes",
+            "resp": bytes([1, c["idx"]]),
+        })
     if cancelable and not finishable:
         options.append({"label": "取消選取", "resp_type": "int", "resp": -1, "_cancel": True})
     if not options:
@@ -849,6 +843,64 @@ class OCGCoreRuntime:
         return DuelSession(self, main_deck, extra_deck, hand_codes, init_grave, seed)
 
 
+class DuelTrace:
+    """Per-replay evidence, derived from the core's moves, chains and summon events."""
+    def __init__(self, hand):
+        self.opening = list(hand)
+        self.slots = list(range(len(hand)))
+        self.used = {}
+        self.pending = {}
+        self.links = []
+        self.extra = []
+        self.step = 0
+
+    def mark(self, code, seq, action):
+        if seq >= len(self.slots):
+            return
+        slot = self.slots[seq]
+        if slot is not None and self.opening[slot] == code:
+            self.used.setdefault(slot, dict(code=code, action=action, step=self.step))
+
+    def observe(self, msg, data, db):
+        if msg == MSG_MOVE and len(data) >= 16:
+            code, src, loc, seq, _, dst, zone, dest_seq, pos, reason = struct.unpack_from("<IBBBBBBBBI", data)
+            code &= 0x7fffffff
+            if src == 0 and loc == LOCATION_HAND and zone != LOCATION_HAND:
+                if zone in (LOCATION_MZONE, LOCATION_SZONE) and pos & 5:
+                    self.mark(code, seq, "從手牌出場" if zone == LOCATION_MZONE else "從手牌發動")
+                elif reason & (0x8 | 0x40 | 0x4000) and zone not in (LOCATION_MZONE, LOCATION_SZONE):
+                    self.mark(code, seq, "支付代價／素材／捨棄")
+
+                if seq < len(self.slots):
+                    self.slots.pop(seq)
+            if dst == 0 and zone == LOCATION_HAND and loc != LOCATION_HAND:
+                self.slots.insert(dest_seq, None)
+            if src == 0 and loc == LOCATION_MZONE:
+                self.pending.pop(seq, None)
+            if loc == LOCATION_EXTRA and dst == 0 and zone == LOCATION_MZONE:
+                meta = db.get(code)
+                if meta and meta.is_extra:
+                    self.pending[dest_seq] = code
+        elif msg == MSG_CHAINING and len(data) >= 8 and data[4:6] == bytes([0, LOCATION_HAND]):
+            self.mark(struct.unpack_from("<I", data)[0] & 0x7fffffff, data[6], "手牌效果")
+        elif msg == 63:  # MSG_SPSUMMONED: exclude cancelled choices and graveyard revivals
+            self.extra.extend(self.pending.values())
+            self.links.extend(c for c in self.pending.values() if db.get(c).ctype & 0x4000000)
+            self.pending.clear()
+        elif msg == 33 and len(data) >= 2 and data[0] == 0:  # MSG_SHUFFLE_HAND
+            # Reassociate unambiguous originals only. Do not count replacement copies.
+            cnt = data[1]
+            if len(data) >= 2 + 4 * cnt:
+                codes = list(struct.unpack_from(f"<{cnt}I", data, 2))
+                by_code = {}
+                for slot in self.slots:
+                    if slot is not None:
+                        by_code.setdefault(self.opening[slot], []).append(slot)
+                known = {c: slots for c, slots in by_code.items() if len(slots) == codes.count(c)}
+                self.slots = [known[c].pop() if c in known else None for c in codes]
+
+
+
 class DuelSession:
     """Single isolated ocgcore duel instance supporting deterministic action replay."""
     def __init__(
@@ -861,6 +913,7 @@ class DuelSession:
         seed: int = 12345,
     ):
         self.rt = rt
+        self.trace = DuelTrace(hand_codes)
         self.lib = rt.lib
         assert self.lib is not None
         self.ptr = self.lib.create_duel(seed)
@@ -906,14 +959,20 @@ class DuelSession:
         raw = buf.raw[:n]
         r = BinReader(raw)
         codes: List[int] = []
+        if loc == LOCATION_MZONE:
+            self.monster_slots = []
         while r.remaining() >= 4:
             clen = r.u32()
+            if loc == LOCATION_MZONE:
+                self.monster_slots.append(0)
             if clen == 4:
                 continue
             if r.remaining() >= clen - 4:
                 flag_val = r.u32()
                 if flag_val & 0x1:
                     codes.append(r.u32())
+                    if loc == LOCATION_MZONE:
+                        self.monster_slots[-1] = codes[-1]
                 skip = (clen - 4) - (8 if (flag_val & 0x1) else 4)
                 if skip > 0:
                     r.pos += skip
@@ -950,6 +1009,11 @@ class DuelSession:
             while pos < mlen:
                 mtype = raw[pos]
                 payload = raw[pos + 1:]
+                if mtype == MSG_RETRY:
+                    self.incomplete = True
+                    return None
+                if hasattr(self, "trace") and mtype in (MSG_MOVE, MSG_CHAINING, 63, 33):
+                    self.trace.observe(mtype, payload, self.rt.card_db)
                 if mtype == MSG_SELECT_IDLECMD:
                     last_decision = decode_idle_cmd(payload, self.rt.card_db)
                     break
@@ -1009,6 +1073,8 @@ class DuelSession:
                     dec_c = decode_select_chain(payload, self.rt.card_db)
                     if dec_c.player == 0 and len(dec_c.options) == 1:
                         # Auto-resolve when only 1 choice exists (e.g. forced single trigger or nothing to chain)
+                        if dec_c.options[0].get("code"):
+                            self.auto_steps.append(dict(dec_c.options[0]))
                         self.send_response(dec_c.options[0])
                         auto_handled = True
                         last_decision = None
@@ -1038,8 +1104,14 @@ class DuelSession:
                     pos = mlen
                     break
                 if mtype in (MSG_SELECT_PLACE, MSG_SELECT_DISFIELD):
-                    # Auto-pick first legal open zone (handles EMZ #5/#6 automatically) to avoid 2x branching per summon
                     dec_pl = decode_place(payload)
+                    if (mtype == MSG_SELECT_PLACE and payload[1] == 1 and dec_pl.player == 0
+                            and len(dec_pl.options) > 1 and dec_pl.options[0]["resp"][1] == LOCATION_MZONE
+                            and (any(o["resp"][2] >= 5 for o in dec_pl.options)
+                                 or (getattr(self, "trace", None) and self.trace.links))):
+                        # Try both extra zones and, after a Link, different arrows.
+                        last_decision = dec_pl
+                        break
                     self.send_response(dec_pl.options[0])
                     auto_handled = True
                     last_decision = None
