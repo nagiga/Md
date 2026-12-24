@@ -1,0 +1,645 @@
+"""
+ocg_bridge.py — Python ctypes binding to YGOPro/EDOPro `ocgcore` + SQLite `cards.cdb`
+loader + ProjectIgnis/CardScripts Lua loader + binary message decoder.
+
+Zero external dependencies (Python 3.10+ stdlib only).
+"""
+from __future__ import annotations
+
+import ctypes
+import glob
+import os
+import platform
+import sqlite3
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+# --- Standard ocgcore Location & Position constants ---
+LOCATION_DECK    = 0x01
+LOCATION_HAND    = 0x02
+LOCATION_MZONE   = 0x04
+LOCATION_SZONE   = 0x08
+LOCATION_GRAVE   = 0x10
+LOCATION_REMOVED = 0x20
+LOCATION_EXTRA   = 0x40
+LOCATION_OVERLAY = 0x80
+
+POS_FACEUP_ATTACK   = 0x1
+POS_FACEDOWN_ATTACK = 0x2
+POS_FACEUP_DEFENSE  = 0x4
+POS_FACEDOWN_DEFENSE = 0x8
+
+# --- Standard ocgcore Message IDs ---
+MSG_RETRY              = 1
+MSG_HINT               = 2
+MSG_WIN                = 5
+MSG_SELECT_BATTLECMD   = 10
+MSG_SELECT_IDLECMD     = 11
+MSG_SELECT_EFFECTYN    = 12
+MSG_SELECT_YESNO       = 13
+MSG_SELECT_OPTION      = 14
+MSG_SELECT_CARD        = 15
+MSG_SELECT_CHAIN       = 16
+MSG_SELECT_PLACE       = 18
+MSG_SELECT_POSITION    = 19
+MSG_SELECT_TRIBUTE     = 20
+MSG_SELECT_COUNTER     = 22
+MSG_SELECT_SUM         = 23
+MSG_SELECT_DISFIELD    = 24
+MSG_SELECT_UNSELECT_CARD = 26
+MSG_NEW_TURN           = 40
+MSG_NEW_PHASE          = 41
+MSG_MOVE               = 50
+MSG_SUMMONING          = 60
+MSG_SPSUMMONING        = 62
+MSG_CHAINING           = 70
+
+# --- ocgcore card_data C struct (ProjectIgnis / YGOPro standard layout) ---
+class CardDataC(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint32),
+        ("alias", ctypes.c_uint32),
+        ("setcode", ctypes.c_uint64),
+        ("type", ctypes.c_uint32),
+        ("level", ctypes.c_uint32),
+        ("attribute", ctypes.c_uint32),
+        ("race", ctypes.c_uint32),
+        ("attack", ctypes.c_int32),
+        ("defense", ctypes.c_int32),
+        ("lscale", ctypes.c_uint32),
+        ("rscale", ctypes.c_uint32),
+        ("link_marker", ctypes.c_uint32),
+    ]
+
+
+@dataclass
+class CardMeta:
+    code: int
+    name: str
+    desc: str
+    alias: int = 0
+    setcode: int = 0
+    ctype: int = 0
+    level: int = 0
+    attribute: int = 0
+    race: int = 0
+    attack: int = 0
+    defense: int = 0
+    lscale: int = 0
+    rscale: int = 0
+    link_marker: int = 0
+
+    @property
+    def is_extra(self) -> bool:
+        return bool(self.ctype & (0x40 | 0x2000 | 0x800000 | 0x4000000))
+
+
+class CardDB:
+    """Reads one or more YGOPro/EDOPro `cards.cdb` SQLite databases."""
+    def __init__(self, cdb_paths: List[str]):
+        self.cards: Dict[int, CardMeta] = {}
+        for p in cdb_paths:
+            if not os.path.isfile(p):
+                continue
+            conn = sqlite3.connect(p)
+            cur = conn.cursor()
+            try:
+                rows = cur.execute(
+                    "SELECT d.id, t.name, t.desc, d.alias, d.setcode, d.type, d.level, "
+                    "d.attribute, d.race, d.atk, d.def "
+                    "FROM datas d LEFT JOIN texts t ON d.id = t.id"
+                ).fetchall()
+            except sqlite3.Error:
+                conn.close()
+                continue
+            for r in rows:
+                code, name, desc, alias, setcode, ctype, lv_raw, attr, race, atk, dfn = r
+                lv = lv_raw & 0xFF
+                lscale = (lv_raw >> 24) & 0xFF
+                rscale = (lv_raw >> 16) & 0xFF
+                link_marker = dfn if (ctype & 0x4000000) else 0
+                self.cards[int(code)] = CardMeta(
+                    code=int(code),
+                    name=name or str(code),
+                    desc=desc or "",
+                    alias=int(alias or 0),
+                    setcode=int(setcode or 0),
+                    ctype=int(ctype or 0),
+                    level=lv,
+                    attribute=int(attr or 0),
+                    race=int(race or 0),
+                    attack=int(atk or 0),
+                    defense=int(dfn or 0),
+                    lscale=lscale,
+                    rscale=rscale,
+                    link_marker=link_marker,
+                )
+            conn.close()
+
+    def get(self, code: int) -> Optional[CardMeta]:
+        return self.cards.get(code)
+
+    def name_of(self, code: int) -> str:
+        c = self.cards.get(code)
+        return c.name if c else str(code)
+
+    def search(self, query: str, limit: int = 50) -> List[Dict[str, Any]]:
+        q = query.strip().lower()
+        out = []
+        for c in self.cards.values():
+            if not q or q in c.name.lower() or q == str(c.code):
+                out.append({"code": c.code, "name": c.name, "extra": c.is_extra, "level": c.level})
+                if len(out) >= limit:
+                    break
+        return out
+
+
+@dataclass
+class DecisionPoint:
+    msg_type: int
+    player: int
+    options: List[Dict[str, Any]]
+    raw: bytes = b""
+
+
+class BinReader:
+    def __init__(self, buf: bytes):
+        self.buf = buf
+        self.pos = 0
+
+    def remaining(self) -> int:
+        return len(self.buf) - self.pos
+
+    def u8(self) -> int:
+        v = self.buf[self.pos]
+        self.pos += 1
+        return v
+
+    def u16(self) -> int:
+        v = struct.unpack_from("<H", self.buf, self.pos)[0]
+        self.pos += 2
+        return v
+
+    def u32(self) -> int:
+        v = struct.unpack_from("<I", self.buf, self.pos)[0]
+        self.pos += 4
+        return v
+
+    def u64(self) -> int:
+        v = struct.unpack_from("<Q", self.buf, self.pos)[0]
+        self.pos += 8
+        return v
+
+
+def decode_idle_cmd(buf: bytes, card_db: CardDB) -> DecisionPoint:
+    """Decodes MSG_SELECT_IDLECMD (11) into actionable Python choices."""
+    r = BinReader(buf)
+    player = r.u8()
+    options: List[Dict[str, Any]] = []
+
+    def read_list(cmd_id: int, label: str, has_desc: bool = False):
+        cnt = r.u8()
+        for idx in range(cnt):
+            code = r.u32()
+            con = r.u8()
+            loc = r.u8()
+            seq = r.u8()
+            desc = r.u32() if has_desc else 0
+            resp_int = (idx << 16) + cmd_id
+            options.append({
+                "cmd": cmd_id,
+                "label": f"{label} {card_db.name_of(code)}",
+                "code": code,
+                "loc": loc,
+                "seq": seq,
+                "desc": desc,
+                "resp_type": "int",
+                "resp": resp_int,
+            })
+
+    read_list(0, "通常召喚")
+    read_list(1, "特殊召喚")
+    read_list(2, "變更表示形式")
+    read_list(3, "裡側守備蓋放")
+    read_list(4, "蓋放魔陷")
+    read_list(5, "發動效果", has_desc=True)
+    # bp_flag, ep_flag, shuffle_flag
+    if r.remaining() >= 2:
+        _bp = r.u8()
+        _ep = r.u8()
+    return DecisionPoint(msg_type=MSG_SELECT_IDLECMD, player=player, options=options, raw=buf)
+
+
+def decode_select_card(buf: bytes, card_db: CardDB, is_tribute: bool = False) -> DecisionPoint:
+    """Decodes MSG_SELECT_CARD (15) / MSG_SELECT_TRIBUTE (20)."""
+    r = BinReader(buf)
+    player = r.u8()
+    cancelable = r.u8()
+    min_c = r.u8()
+    max_c = r.u8()
+    cnt = r.u8()
+    cards = []
+    for i in range(cnt):
+        code = r.u32()
+        con = r.u8()
+        loc = r.u8()
+        seq = r.u8()
+        sub = r.u8() if not is_tribute else 0
+        cards.append({"idx": i, "code": code, "loc": loc, "seq": seq, "name": card_db.name_of(code)})
+
+    from itertools import combinations
+    options: List[Dict[str, Any]] = []
+    # Cap combinations on large pools to keep branching bounded
+    pick_indices = list(range(min(len(cards), 12)))
+    for k in range(min_c, min(max_c, min_c + 1) + 1):
+        for comb in combinations(pick_indices, k):
+            payload = bytes([len(comb)]) + bytes(comb)
+            picked_names = "、".join(cards[i]["name"] for i in comb)
+            options.append({
+                "label": f"選擇：{picked_names}",
+                "codes": [cards[i]["code"] for i in comb],
+                "resp_type": "bytes",
+                "resp": payload,
+            })
+            if len(options) >= 24:
+                break
+    if cancelable:
+        options.append({"label": "取消選擇", "resp_type": "int", "resp": -1})
+    return DecisionPoint(msg_type=MSG_SELECT_TRIBUTE if is_tribute else MSG_SELECT_CARD, player=player, options=options, raw=buf)
+
+
+def decode_select_chain(buf: bytes, card_db: CardDB) -> DecisionPoint:
+    r = BinReader(buf)
+    player = r.u8()
+    spe_count = r.u8()
+    forced = r.u8()
+    _hint0 = r.u32()
+    _hint1 = r.u32()
+    options: List[Dict[str, Any]] = []
+    for i in range(spe_count):
+        _flag = r.u8()
+        code = r.u32()
+        con = r.u8()
+        loc = r.u8()
+        seq = r.u8()
+        sub = r.u8()
+        desc = r.u32()
+        options.append({
+            "label": f"連鎖發動 {card_db.name_of(code)}",
+            "code": code,
+            "resp_type": "int",
+            "resp": i,
+        })
+    if not forced:
+        options.append({"label": "不連鎖", "resp_type": "int", "resp": -1})
+    return DecisionPoint(msg_type=MSG_SELECT_CHAIN, player=player, options=options, raw=buf)
+
+
+def decode_yesno(buf: bytes, msg_type: int, card_db: CardDB) -> DecisionPoint:
+    r = BinReader(buf)
+    player = r.u8()
+    code = r.u32() if msg_type == MSG_SELECT_EFFECTYN and r.remaining() >= 4 else 0
+    label_prefix = f"發動 {card_db.name_of(code)}" if code else "確認"
+    options = [
+        {"label": f"是（{label_prefix}）", "resp_type": "int", "resp": 1},
+        {"label": f"否（跳過 {label_prefix}）", "resp_type": "int", "resp": 0},
+    ]
+    return DecisionPoint(msg_type=msg_type, player=player, options=options, raw=buf)
+
+
+def decode_option(buf: bytes) -> DecisionPoint:
+    r = BinReader(buf)
+    player = r.u8()
+    cnt = r.u8()
+    options = [{"label": f"效果選項 {i + 1}", "resp_type": "int", "resp": i} for i in range(cnt)]
+    return DecisionPoint(msg_type=MSG_SELECT_OPTION, player=player, options=options, raw=buf)
+
+
+def decode_position(buf: bytes, card_db: CardDB) -> DecisionPoint:
+    r = BinReader(buf)
+    player = r.u8()
+    code = r.u32()
+    positions = r.u8()
+    options = []
+    if positions & POS_FACEUP_ATTACK:
+        options.append({"label": f"{card_db.name_of(code)} 攻擊表示", "resp_type": "int", "resp": POS_FACEUP_ATTACK})
+    if positions & POS_FACEUP_DEFENSE:
+        options.append({"label": f"{card_db.name_of(code)} 守備表示", "resp_type": "int", "resp": POS_FACEUP_DEFENSE})
+    if not options:
+        options.append({"label": f"{card_db.name_of(code)} 預設表示", "resp_type": "int", "resp": positions or 1})
+    return DecisionPoint(msg_type=MSG_SELECT_POSITION, player=player, options=options, raw=buf)
+
+
+def decode_place(buf: bytes) -> DecisionPoint:
+    r = BinReader(buf)
+    player = r.u8()
+    count = r.u8()
+    flag_mask = r.u32()
+    # Pick first valid open zone bit (bit == 0 means available)
+    options = []
+    for loc, base_shift in ((LOCATION_MZONE, 0), (LOCATION_SZONE, 8)):
+        for seq in range(7 if loc == LOCATION_MZONE else 5):
+            if not ((flag_mask >> (base_shift + seq)) & 1):
+                options.append({
+                    "label": f"放置於 {'怪獸區' if loc == LOCATION_MZONE else '魔陷區'} #{seq + 1}",
+                    "resp_type": "bytes",
+                    "resp": bytes([player, loc, seq]),
+                })
+                if len(options) >= 2:
+                    break
+        if options:
+            break
+    if not options:
+        options.append({"label": "預設區域", "resp_type": "bytes", "resp": bytes([player, LOCATION_MZONE, 0])})
+    return DecisionPoint(msg_type=MSG_SELECT_PLACE, player=player, options=options, raw=buf)
+
+
+class OCGCoreRuntime:
+    """Loads libocgcore (.so/.dylib/.dll) and manages Lua script & card_data callbacks."""
+    def __init__(self, base_dir: str):
+        self.base_dir = Path(base_dir)
+        self.lib_path = self._find_library()
+        self.script_dirs = self._find_script_dirs()
+        self.cdb_paths = self._find_cdbs()
+        self.card_db = CardDB(self.cdb_paths)
+        self.lib: Optional[ctypes.CDLL] = None
+        self._script_buffers: List[ctypes.Array] = []
+        self._cb_refs: List[Any] = []
+        if self.lib_path:
+            self._init_lib(self.lib_path)
+
+    def _find_library(self) -> Optional[str]:
+        sys_name = platform.system()
+        names = ["ocgcore.dll"] if sys_name == "Windows" else ["libocgcore.dylib", "libocgcore.so"]
+        for d in [self.base_dir / "bin", self.base_dir / "build", self.base_dir / "build" / "Release"]:
+            for n in names:
+                p = d / n
+                if p.is_file():
+                    return str(p)
+        return None
+
+    def _find_script_dirs(self) -> List[Path]:
+        roots = [self.base_dir / "data" / "CardScripts", self.base_dir / "data" / "CardScripts" / "official"]
+        return [p for p in roots if p.is_dir()]
+
+    def _find_cdbs(self) -> List[str]:
+        pats = [
+            str(self.base_dir / "data" / "BabelCDB" / "*.cdb"),
+            str(self.base_dir / "data" / "*.cdb"),
+        ]
+        out: List[str] = []
+        for pat in pats:
+            out.extend(sorted(glob.glob(pat)))
+        return out
+
+    @property
+    def ready(self) -> bool:
+        return self.lib is not None and len(self.card_db.cards) > 0 and len(self.script_dirs) > 0
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "ready": self.ready,
+            "lib_path": self.lib_path,
+            "cdb_count": len(self.cdb_paths),
+            "card_count": len(self.card_db.cards),
+            "script_dirs": [str(p) for p in self.script_dirs],
+        }
+
+    def _init_lib(self, path: str) -> None:
+        lib = ctypes.CDLL(path)
+        self.lib = lib
+
+        # Callback types
+        CARD_READER_T = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(CardDataC))
+        SCRIPT_READER_T = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int))
+        MSG_HANDLER_T = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32)
+
+        def card_reader(code: int, data_ptr: Any) -> int:
+            c = self.card_db.get(code)
+            if not c:
+                return 0
+            d = data_ptr.contents
+            d.code = c.code
+            d.alias = c.alias
+            d.setcode = c.setcode
+            d.type = c.ctype
+            d.level = c.level
+            d.attribute = c.attribute
+            d.race = c.race
+            d.attack = c.attack
+            d.defense = c.defense
+            d.lscale = c.lscale
+            d.rscale = c.rscale
+            d.link_marker = c.link_marker
+            return 0
+
+        def script_reader(name_b: bytes, len_ptr: Any) -> int:
+            name = name_b.decode("utf-8", errors="ignore").lstrip("./")
+            base = os.path.basename(name)
+            for sd in self.script_dirs:
+                for cand in (sd / name, sd / base, sd / "official" / base):
+                    if cand.is_file():
+                        raw = cand.read_bytes()
+                        buf = ctypes.create_string_buffer(raw, len(raw))
+                        self._script_buffers.append(buf)
+                        if len(self._script_buffers) > 512:
+                            self._script_buffers = self._script_buffers[-256:]
+                        len_ptr.contents.value = len(raw)
+                        return ctypes.addressof(buf)
+            len_ptr.contents.value = 0
+            return 0
+
+        def msg_handler(_duel: Any, _msg_type: int) -> int:
+            return 0
+
+        cb_card = CARD_READER_T(card_reader)
+        cb_script = SCRIPT_READER_T(script_reader)
+        cb_msg = MSG_HANDLER_T(msg_handler)
+        self._cb_refs = [cb_card, cb_script, cb_msg]
+
+        lib.set_card_reader(cb_card)
+        lib.set_script_reader(cb_script)
+        lib.set_message_handler(cb_msg)
+
+        lib.create_duel.argtypes = [ctypes.c_uint32]
+        lib.create_duel.restype = ctypes.c_void_p
+        lib.end_duel.argtypes = [ctypes.c_void_p]
+        lib.start_duel.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.set_player_info.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+        lib.new_card.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
+        lib.process.argtypes = [ctypes.c_void_p]
+        lib.process.restype = ctypes.c_uint32
+        lib.get_message.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.get_message.restype = ctypes.c_int32
+        lib.set_responsei.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.set_responseb.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.query_field_card.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int32]
+        lib.query_field_card.restype = ctypes.c_int32
+
+    def create_session(
+        self,
+        main_deck: List[int],
+        extra_deck: List[int],
+        hand_codes: List[int],
+        init_grave: List[int],
+        seed: int = 12345,
+    ) -> "DuelSession":
+        if not self.ready:
+            raise RuntimeError("ocgcore 尚未建置完成，請先執行 build_ocgcore.sh / build_ocgcore.ps1")
+        return DuelSession(self, main_deck, extra_deck, hand_codes, init_grave, seed)
+
+
+class DuelSession:
+    """Single isolated ocgcore duel instance supporting deterministic action replay."""
+    def __init__(
+        self,
+        rt: OCGCoreRuntime,
+        main_deck: List[int],
+        extra_deck: List[int],
+        hand_codes: List[int],
+        init_grave: List[int],
+        seed: int = 12345,
+    ):
+        self.rt = rt
+        self.lib = rt.lib
+        assert self.lib is not None
+        self.ptr = self.lib.create_duel(seed)
+        # Player 0 (user, Turn 1) & Player 1 (passive dummy opponent)
+        self.lib.set_player_info(self.ptr, 0, 8000, 0, 0)
+        self.lib.set_player_info(self.ptr, 1, 8000, 0, 0)
+
+        # Put hand_codes into HAND, init_grave into GRAVE, remaining main_deck into DECK
+        rem_main = list(main_deck)
+        for code in hand_codes:
+            if code in rem_main:
+                rem_main.remove(code)
+            self.lib.new_card(self.ptr, code, 0, 0, LOCATION_HAND, 0, POS_FACEUP_ATTACK)
+        for code in init_grave:
+            if code in rem_main:
+                rem_main.remove(code)
+            self.lib.new_card(self.ptr, code, 0, 0, LOCATION_GRAVE, 0, POS_FACEUP_ATTACK)
+        for code in rem_main:
+            self.lib.new_card(self.ptr, code, 0, 0, LOCATION_DECK, 0, POS_FACEDOWN_DEFENSE)
+        for code in extra_deck:
+            self.lib.new_card(self.ptr, code, 0, 0, LOCATION_EXTRA, 0, POS_FACEDOWN_DEFENSE)
+
+        # Give opponent 5 dummy vanilla cards in deck so duel doesn't auto-end
+        for _ in range(5):
+            self.lib.new_card(self.ptr, 89631139, 1, 1, LOCATION_DECK, 0, POS_FACEDOWN_DEFENSE)
+
+        # Master Rule 5 (revision 5 << 16)
+        self.lib.start_duel(self.ptr, (5 << 16))
+        self.closed = False
+
+    def close(self) -> None:
+        if not self.closed and self.ptr:
+            self.lib.end_duel(self.ptr)
+            self.closed = True
+
+    def query_zone_codes(self, loc: int, player: int = 0) -> List[int]:
+        buf = ctypes.create_string_buffer(8192)
+        n = self.lib.query_field_card(self.ptr, player, loc, 0x1, buf, 0)  # QUERY_CODE = 0x1
+        raw = buf.raw[:n]
+        r = BinReader(raw)
+        codes: List[int] = []
+        while r.remaining() >= 4:
+            clen = r.u32()
+            if clen == 4:
+                continue
+            if r.remaining() >= clen - 4:
+                flag_val = r.u32()
+                if flag_val & 0x1:
+                    codes.append(r.u32())
+                skip = (clen - 4) - (8 if (flag_val & 0x1) else 4)
+                if skip > 0:
+                    r.pos += skip
+        return codes
+
+    def snapshot(self) -> Dict[str, List[int]]:
+        return {
+            "field": self.query_zone_codes(LOCATION_MZONE) + self.query_zone_codes(LOCATION_SZONE),
+            "hand": self.query_zone_codes(LOCATION_HAND),
+            "grave": self.query_zone_codes(LOCATION_GRAVE),
+            "banish": self.query_zone_codes(LOCATION_REMOVED),
+        }
+
+    def step_until_decision(self) -> Optional[DecisionPoint]:
+        buf = ctypes.create_string_buffer(65536)
+        for _ in range(256):
+            res = self.lib.process(self.ptr)
+            mlen = res & 0xFFFF
+            if mlen == 0:
+                if res & 0x20000:
+                    return None
+                continue
+            self.lib.get_message(self.ptr, buf)
+            raw = buf.raw[:mlen]
+            pos = 0
+            last_decision: Optional[DecisionPoint] = None
+            while pos < mlen:
+                mtype = raw[pos]
+                payload = raw[pos + 1:]
+                if mtype == MSG_SELECT_IDLECMD:
+                    last_decision = decode_idle_cmd(payload, self.rt.card_db)
+                    break
+                if mtype in (MSG_SELECT_CARD, MSG_SELECT_TRIBUTE):
+                    last_decision = decode_select_card(payload, self.rt.card_db, is_tribute=(mtype == MSG_SELECT_TRIBUTE))
+                    break
+                if mtype == MSG_SELECT_CHAIN:
+                    last_decision = decode_select_chain(payload, self.rt.card_db)
+                    break
+                if mtype in (MSG_SELECT_EFFECTYN, MSG_SELECT_YESNO):
+                    last_decision = decode_yesno(payload, mtype, self.rt.card_db)
+                    break
+                if mtype == MSG_SELECT_OPTION:
+                    last_decision = decode_option(payload)
+                    break
+                if mtype == MSG_SELECT_POSITION:
+                    last_decision = decode_position(payload, self.rt.card_db)
+                    break
+                if mtype == MSG_SELECT_PLACE:
+                    last_decision = decode_place(payload)
+                    break
+                if mtype == MSG_WIN:
+                    return None
+                break
+            if last_decision is not None:
+                # Auto-pass opponent prompts
+                if last_decision.player == 1:
+                    self.send_response({"resp_type": "int", "resp": -1})
+                    continue
+                return last_decision
+        return None
+
+    def send_response(self, opt: Dict[str, Any]) -> None:
+        if opt["resp_type"] == "int":
+            self.lib.set_responsei(self.ptr, int(opt["resp"]))
+        else:
+            b = opt["resp"]
+            buf = ctypes.create_string_buffer(b, len(b))
+            self.lib.set_responseb(self.ptr, buf)
+
+
+def parse_ydk(text: str) -> Tuple[List[int], List[int]]:
+    main: List[int] = []
+    extra: List[int] = []
+    sec: Optional[str] = None
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s == "!side":
+            break
+        if s == "#main":
+            sec = "main"
+            continue
+        if s == "#extra":
+            sec = "extra"
+            continue
+        if s.startswith("#"):
+            continue
+        if s.isdigit() and sec in ("main", "extra"):
+            (main if sec == "main" else extra).append(int(s))
+    return main, extra

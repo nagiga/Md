@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: md-ocgcore-solver
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
