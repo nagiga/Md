@@ -104,7 +104,7 @@
     <div class="row"><h2 class="grow"><span>02</span>起手與終場條件</h2><button id="clearSel" class="sm">重設</button></div>
     <small>點下方任一格切換加入目標（手機會自動跳到 01 選卡區）。</small>
     <div id="boxHand" class="pick active">
-      <div class="pick-hd"><b>起手（1～5 張）</b><button class="sm" onclick="event.stopPropagation();focusBox('hand',true)">＋去選卡</button></div>
+      <div class="pick-hd"><b>起手（選填 · 留空由牌組自動試 1 卡起手）</b><button class="sm" onclick="event.stopPropagation();focusBox('hand',true)">＋去選卡</button></div>
       <div id="chipsHand" class="chips"></div>
     </div>
     <div id="boxGrave" class="pick">
@@ -112,7 +112,7 @@
       <div id="chipsGrave" class="chips"></div>
     </div>
     <div id="boxGoal" class="pick">
-      <div class="pick-hd"><b>終場目標（1～6 張）</b><button class="sm" onclick="event.stopPropagation();focusBox('goal',true)">＋去選卡</button></div>
+      <div class="pick-hd"><b>終場目標（選填 · 留空自動排最大終場）</b><button class="sm" onclick="event.stopPropagation();focusBox('goal',true)">＋去選卡</button></div>
       <div id="chipsGoal" class="chips"></div>
     </div>
     <div class="row">
@@ -469,7 +469,7 @@ function renderRoutes(){
     return;
   }
   $('routeTabs').innerHTML = foundRoutes.map((r, i) =>
-    '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + '（' + r.steps.length + ' 步）</button>'
+    '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + (r.score_label ? ' · ' + esc(r.score_label) : '') + '（' + r.steps.length + ' 步）</button>'
   ).join('');
   const cur = foundRoutes[selectedRoute];
   const pkgBadge = cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '';
@@ -511,8 +511,8 @@ function renderRoutes(){
 window.pickRoute = i => { selectedRoute = i; renderRoutes(); };
 
 $('startBtn').onclick = async () => {
-  if (!mainDeck.length && !extraDeck.length){ $('progText').textContent = '請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
-  if (!hand.length || !goals.length){ $('progText').textContent = '請至少選擇 1 張起手與 1 張終場。'; return; }
+  if (!hand.length && !goals.length){ $('progText').textContent = '請至少選擇 1 張起手（可自動排最大終場）或 1 張終場目標。'; return; }
+  if (!mainDeck.length && !extraDeck.length && !$('autoBridge').checked){ $('progText').textContent = '未開啟自動補卡時，請先在 01 區加牌或匯入 .ydk 牌組。'; return; }
   foundRoutes = []; selectedRoute = 0; renderRoutes();
   $('cancelBtn').hidden = false;
   $('progText').textContent = '已送出搜尋任務…';

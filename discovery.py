@@ -263,7 +263,7 @@ def generate_graph_packages(
     ))
 
     # Package 3: Generic Link Climb + Broad Graph Revivers
-    if has_high_main_goal or len(base_extra) < 8:
+    if has_high_main_goal or not goal_codes or len(base_extra) < 8:
         packages.append(_make_package(
             name="方案 C：泛用 Link 攀升＋墓地蘇生圖譜軸",
             strategy="effect_graph_link_climb",
@@ -300,9 +300,9 @@ def generate_ai_packages(
     if not ai_api_key or not ai_provider:
         return [], None
 
-    hand_str = ", ".join(f"{card_db.name_of(c)} ({c})" for c in hand_codes)
+    hand_str = ", ".join(f"{card_db.name_of(c)} ({c})" for c in hand_codes) or "Any 1-card starter in Master Duel"
     grave_str = ", ".join(f"{card_db.name_of(c)} ({c})" for c in init_grave) or "None"
-    goal_str = ", ".join(f"{card_db.name_of(c)} ({c})" for c in goal_codes)
+    goal_str = ", ".join(f"{card_db.name_of(c)} ({c})" for c in goal_codes) or "Maximize endboard strength (highest negates/interruptions/boss monsters)"
 
     prompt = (
         "You are an expert Yu-Gi-Oh! Master Duel combo theorist. "

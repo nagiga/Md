@@ -158,5 +158,60 @@ class TestOCGCoreSolver(unittest.TestCase):
             self.assertNotIn(27552504, p.extra_deck)  # Never inject MD-banned Beatrice
         self.assertTrue(any(59094601 in p.main_deck and 6351147 in p.main_deck for p in pkgs))
 
+
+    def test_max_endboard_no_goal(self):
+        """Starting with 1 card and NO goal_codes should automatically rank strongest endboards."""
+        from solver import SearchConfig, search_all_routes
+
+        class _MockSess:
+            def __init__(self, hand):
+                self.hand = list(hand)
+                self.field = []
+                self.step = 0
+            def step_until_decision(self):
+                if self.step == 0:
+                    return type("D", (), {
+                        "msg_type": 11,
+                        "options": [
+                            {"label": "通常召喚 直播☆雙子 姬絲基勒", "code": 36326160, "resp_type": "int", "resp": 0},
+                            {"label": "特殊召喚 邪惡★雙子剋星 麻煩·桑妮", "code": 93672138, "resp_type": "int", "resp": 1},
+                        ],
+                    })()
+                return None
+            def send_response(self, act):
+                self.step += 1
+                if act["resp"] == 0:
+                    self.field.append(36326160)
+                else:
+                    self.field.append(93672138)
+            def snapshot(self):
+                return {"field": list(self.field), "hand": [], "grave": [], "banish": []}
+            def close(self):
+                pass
+
+        class _MockRT:
+            ready = True
+            banlist = None
+            def __init__(self):
+                from ocg_bridge import CardDB, CardMeta
+                self.card_db = CardDB.__new__(CardDB)
+                self.card_db.cards = {
+                    36326160: CardMeta(code=36326160, name="直播☆雙子 姬絲基勒", desc="", ctype=0x21, level=2, attack=500),
+                    93672138: CardMeta(code=93672138, name="邪惡★雙子剋星 麻煩·桑妮", desc="對手回合解放並破壞", ctype=0x4000021, level=4, attack=3300),
+                }
+            def create_session(self, m, e, h, g):
+                return _MockSess(h)
+
+        res = search_all_routes(_MockRT(), SearchConfig(
+            main_deck=[36326160], extra_deck=[93672138],
+            hand_codes=[36326160], init_grave=[], goal_codes=[],
+            max_routes=5, max_nodes=100, auto_bridge=False, md_banlist=False,
+        ))
+        self.assertEqual(res["mode"], "max_endboard")
+        self.assertGreaterEqual(len(res["routes"]), 2)
+        # Link-4 boss with disruption & 3300 ATK must rank #1
+        self.assertEqual(res["routes"][0]["final_field"][0]["code"], 93672138)
+        self.assertGreater(res["routes"][0]["score"], res["routes"][1]["score"])
+
 if __name__ == "__main__":
     unittest.main()

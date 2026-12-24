@@ -1,10 +1,9 @@
 """
 solver.py — Master Duel-legal Multi-Route Combo Discovery & Verification Engine.
-Combines:
-  1. Master Duel Banlist enforcement (auto-excludes MD forbidden cards)
-  2. Full-Pool Effect Graph multi-package discovery
-  3. Optional LLM (Gemini / OpenAI) creative bridge ideation
-  4. 100% real-rule `ocgcore` multi-route verification with multi-round deepening
+Supports:
+  1. Hand + Goal: verify all legal routes reaching the target endboard
+  2. Hand only (no Goal): automatically discover & rank the strongest possible endboards
+  3. Goal only (no Hand): automatically test 1-card starters from the deck/pool
 """
 from __future__ import annotations
 
@@ -20,9 +19,14 @@ from discovery import (
     generate_ai_packages,
     generate_graph_packages,
 )
-from ocg_bridge import OCGCoreRuntime
+from ocg_bridge import CardDB, OCGCoreRuntime
 
 _GRAPH_CACHE: Dict[int, EffectGraphIndex] = {}
+
+DISRUPTION_KEYWORDS = (
+    "無效", "無効", "negate", "破壞", "破壊", "destroy",
+    "除外", "banish", "相手ターン", "對手回合", "quick effect", "彈回", "返回手牌",
+)
 
 
 def _get_graph(runtime: OCGCoreRuntime) -> EffectGraphIndex:
@@ -41,11 +45,45 @@ def goal_matched_count(field_codes: List[int], goal_codes: List[int]) -> int:
 
 
 def is_win(field_codes: List[int], goal_codes: List[int], exact: bool) -> bool:
+    if not goal_codes:
+        return False
     if goal_matched_count(field_codes, goal_codes) < len(goal_codes):
         return False
     if exact and len(field_codes) != len(goal_codes):
         return False
     return True
+
+
+def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, str]:
+    """Scores an endboard by Extra/Boss monsters, disruption text, ATK, and follow-up."""
+    score = 0.0
+    monsters = 0
+    disruptors = 0
+    for code in snap.get("field", []):
+        m = card_db.get(code)
+        if not m:
+            score += 4.0
+            monsters += 1
+            continue
+        is_mon = bool(m.ctype & 0x1)
+        if is_mon:
+            monsters += 1
+            if m.is_extra:
+                score += 12.0 + min(m.level, 12) * 2.2
+            else:
+                score += 6.0 + min(m.level, 10) * 1.0
+            if m.attack > 0:
+                score += min(m.attack, 5000) / 1000.0
+            desc_l = (m.desc or "").lower()
+            if any(kw in desc_l for kw in DISRUPTION_KEYWORDS):
+                score += 5.0
+                disruptors += 1
+        else:
+            score += 2.5
+    score += len(snap.get("hand", [])) * 1.2
+    score += min(len(snap.get("grave", [])), 8) * 0.25
+    label = f"強度 {score:.1f}（{monsters} 怪" + (f" · {disruptors} 干擾" if disruptors else "") + "）"
+    return round(score, 2), label
 
 
 def state_signature(snap: Dict[str, List[int]], decision_msg: int) -> Tuple:
@@ -79,20 +117,48 @@ class SearchConfig:
 @dataclass
 class _PackageState:
     pkg: CandidatePackage
+    hand_codes: List[int]
     heap: List[Tuple[float, int, List[Dict[str, Any]], List[Dict[str, Any]]]] = field(default_factory=list)
     order: int = 0
     seen_visits: Dict[Tuple, int] = field(default_factory=dict)
     closest_snap: Dict[str, List[int]] = field(default_factory=dict)
-    closest_match: int = -1
+    closest_match: float = -1.0
+
+
+def _record_best_endboard(
+    best_by_field: Dict[Tuple[int, ...], Dict[str, Any]],
+    routes: List[Dict[str, Any]],
+    max_routes: int,
+    route_obj: Dict[str, Any],
+) -> bool:
+    """Maintains top `max_routes` strongest distinct endboards sorted by score desc."""
+    fkey = tuple(sorted(x["code"] for x in route_obj["final_field"]))
+    if not fkey:
+        return False
+    prev = best_by_field.get(fkey)
+    if prev is not None and (
+        prev["score"] > route_obj["score"]
+        or (prev["score"] == route_obj["score"] and len(prev["steps"]) <= len(route_obj["steps"]))
+    ):
+        return False
+    best_by_field[fkey] = route_obj
+    ranked = sorted(
+        best_by_field.values(),
+        key=lambda r: (-r["score"], len(r["steps"])),
+    )[:max_routes]
+    routes[:] = ranked
+    return True
 
 
 def _run_package_slice(
     runtime: OCGCoreRuntime,
     st: _PackageState,
     cfg: SearchConfig,
+    max_board_mode: bool,
     slice_budget: int,
     visit_cap: int,
     seen_route_keys: set,
+    best_by_field: Dict[Tuple[int, ...], Dict[str, Any]],
     routes: List[Dict[str, Any]],
     is_cancelled: Callable[[], bool],
     on_progress: Optional[Callable[[Dict[str, Any]], None]],
@@ -104,10 +170,13 @@ def _run_package_slice(
 ) -> None:
     pkg = st.pkg
     slice_nodes = 0
-    stage_label = f"第 {round_num} 輪 · 驗證 {pkg_idx}/{pkg_total}：{pkg.name}"
+    mode_tag = "探索最大終場" if max_board_mode else "驗證"
+    stage_label = f"第 {round_num} 輪 · {mode_tag} {pkg_idx}/{pkg_total}：{pkg.name}"
 
     while st.heap and (slice_budget == 0 or slice_nodes < slice_budget):
-        if is_cancelled() or len(routes) >= cfg.max_routes:
+        if is_cancelled():
+            break
+        if not max_board_mode and len(routes) >= cfg.max_routes:
             break
         if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
             break
@@ -126,7 +195,7 @@ def _run_package_slice(
                 "stage": stage_label,
             })
 
-        sess = runtime.create_session(pkg.main_deck, pkg.extra_deck, cfg.hand_codes, cfg.init_grave)
+        sess = runtime.create_session(pkg.main_deck, pkg.extra_deck, st.hand_codes, cfg.init_grave)
         try:
             dec = sess.step_until_decision()
             replay_ok = True
@@ -141,31 +210,31 @@ def _run_package_slice(
                 continue
 
             snap = sess.snapshot()
-            matched = goal_matched_count(snap["field"], cfg.goal_codes)
-            if matched > st.closest_match:
-                st.closest_match = matched
-                st.closest_snap = snap
+            step_texts = [s["label"] if isinstance(s, dict) else s for s in labels_log]
 
-            if is_win(snap["field"], cfg.goal_codes, cfg.exact):
-                step_texts = [s["label"] if isinstance(s, dict) else s for s in labels_log]
-                rkey = tuple(step_texts)
-                if rkey not in seen_route_keys:
-                    seen_route_keys.add(rkey)
-                    routes.append({
+            if max_board_mode:
+                bscore, blabel = endboard_score(snap, runtime.card_db)
+                if bscore > st.closest_match:
+                    st.closest_match = bscore
+                    st.closest_snap = snap
+                if snap["field"] and action_log:
+                    route_obj = {
                         "package_name": pkg.name,
                         "strategy": pkg.strategy,
                         "rationale": pkg.rationale,
+                        "score": bscore,
+                        "score_label": blabel,
                         "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                         "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
                         "steps": step_texts,
                         "steps_rich": labels_log,
-                        "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in cfg.hand_codes],
+                        "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in st.hand_codes],
                         "final_field": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["field"]],
                         "final_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["hand"]],
                         "final_grave": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["grave"]],
                         "final_banish": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["banish"]],
-                    })
-                    if on_progress:
+                    }
+                    if _record_best_endboard(best_by_field, routes, cfg.max_routes, route_obj) and on_progress:
                         on_progress({
                             "nodes": total_nodes_ref[0],
                             "queue_len": len(st.heap),
@@ -174,9 +243,44 @@ def _run_package_slice(
                             "ms": int((time.time() - t0) * 1000),
                             "stage": stage_label,
                         })
-                    if len(routes) >= cfg.max_routes:
-                        break
-                continue
+                matched_metric = bscore
+            else:
+                matched = goal_matched_count(snap["field"], cfg.goal_codes)
+                matched_metric = float(matched)
+                if matched > st.closest_match:
+                    st.closest_match = float(matched)
+                    st.closest_snap = snap
+
+                if is_win(snap["field"], cfg.goal_codes, cfg.exact):
+                    rkey = (tuple(st.hand_codes), tuple(step_texts))
+                    if rkey not in seen_route_keys:
+                        seen_route_keys.add(rkey)
+                        routes.append({
+                            "package_name": pkg.name,
+                            "strategy": pkg.strategy,
+                            "rationale": pkg.rationale,
+                            "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
+                            "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
+                            "steps": step_texts,
+                            "steps_rich": labels_log,
+                            "start_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in st.hand_codes],
+                            "final_field": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["field"]],
+                            "final_hand": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["hand"]],
+                            "final_grave": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["grave"]],
+                            "final_banish": [{"code": c, "name": runtime.card_db.name_of(c)} for c in snap["banish"]],
+                        })
+                        if on_progress:
+                            on_progress({
+                                "nodes": total_nodes_ref[0],
+                                "queue_len": len(st.heap),
+                                "routes_found": len(routes),
+                                "routes": list(routes),
+                                "ms": int((time.time() - t0) * 1000),
+                                "stage": stage_label,
+                            })
+                        if len(routes) >= cfg.max_routes:
+                            break
+                    continue
 
             if dec is None or len(action_log) >= cfg.max_depth:
                 continue
@@ -191,8 +295,15 @@ def _run_package_slice(
                 st.order += 1
                 next_log = action_log + [{"resp_type": opt["resp_type"], "resp": opt["resp"]}]
                 opt_code = int(opt.get("code") or (opt.get("codes") or [0])[0] or 0)
-                next_labels = labels_log + [{"label": opt["label"], "code": opt_code, "codes": list(opt.get("codes") or ([opt_code] if opt_code else []))}]
-                prio = len(next_log) - matched * 2.5
+                next_labels = labels_log + [{
+                    "label": opt["label"],
+                    "code": opt_code,
+                    "codes": list(opt.get("codes") or ([opt_code] if opt_code else [])),
+                }]
+                if max_board_mode:
+                    prio = -matched_metric + len(next_log) * 0.4
+                else:
+                    prio = len(next_log) - matched_metric * 2.5
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
             sess.close()
@@ -205,8 +316,8 @@ def search_all_routes(
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     t0 = time.time()
-    if not cfg.hand_codes or not cfg.goal_codes:
-        return {"error": "請至少指定 1 張起手與 1 張終場目標。", "routes": [], "nodes": 0}
+    if not cfg.hand_codes and not cfg.goal_codes:
+        return {"error": "請至少指定 1 張起手或 1 張終場目標。", "routes": [], "nodes": 0}
     if not runtime.ready:
         return {
             "error": "尚未偵測到編譯完成的 ocgcore / CardScripts / cards.cdb。",
@@ -214,9 +325,14 @@ def search_all_routes(
             "nodes": 0,
         }
 
+    max_board_mode = len(cfg.goal_codes) == 0
     banlist = getattr(runtime, "banlist", None) if cfg.md_banlist else None
     base_main = list(cfg.main_deck)
     base_extra = list(cfg.extra_deck)
+    # Ensure hand cards exist in main_deck when user picked starter without building deck
+    for hc in cfg.hand_codes:
+        if hc not in base_main:
+            base_main.append(hc)
     banned_warnings: List[str] = []
 
     if banlist:
@@ -273,32 +389,55 @@ def search_all_routes(
             added_extra=[],
         ))
 
+    # Build (package, starting_hand) search states
+    states: List[_PackageState] = []
+    for pkg in packages:
+        if cfg.hand_codes:
+            hand_variants = [list(cfg.hand_codes)]
+        else:
+            # Goal-only mode: auto-test up to 4 distinct level<=4 monsters or spells from deck as 1-card starters
+            cands: List[int] = []
+            for c in dict.fromkeys(pkg.main_deck):
+                m = runtime.card_db.get(c)
+                if m and ((m.ctype & 0x1 and m.level <= 4) or (m.ctype & 0x2)):
+                    cands.append(c)
+                if len(cands) >= 4:
+                    break
+            if not cands and pkg.main_deck:
+                cands = [pkg.main_deck[0]]
+            hand_variants = [[c] for c in cands]
+
+        for hv in hand_variants:
+            st = _PackageState(
+                pkg=pkg,
+                hand_codes=hv,
+                closest_snap={"field": [], "hand": hv, "grave": cfg.init_grave, "banish": []},
+            )
+            heapq.heappush(st.heap, (0.0, 0, [], []))
+            states.append(st)
+
     routes: List[Dict[str, Any]] = []
     seen_route_keys: set = set()
+    best_by_field: Dict[Tuple[int, ...], Dict[str, Any]] = {}
     total_nodes_ref = [0]
     visit_cap = max(4, min(cfg.max_routes, 12))
 
-    # Persistent state per package for multi-round round-robin deepening
-    states: List[_PackageState] = []
-    for pkg in packages:
-        st = _PackageState(
-            pkg=pkg,
-            closest_snap={"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []},
-        )
-        heapq.heappush(st.heap, (0.0, 0, [], []))
-        states.append(st)
-
+    # In max_board_mode with unlimited nodes, default cap per package slice so rounds stay responsive
     round_num = 0
-    base_slice = 8000 if len(states) > 1 else 0
+    base_slice = 8000 if len(states) > 1 else (15000 if max_board_mode and cfg.max_nodes == 0 else 0)
     while any(st.heap for st in states):
-        if is_cancelled() or len(routes) >= cfg.max_routes:
+        if is_cancelled():
+            break
+        if not max_board_mode and len(routes) >= cfg.max_routes:
             break
         if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
             break
         round_num += 1
         for idx, st in enumerate(states, 1):
-            if not st.heap or is_cancelled() or len(routes) >= cfg.max_routes:
+            if not st.heap or is_cancelled():
                 continue
+            if not max_board_mode and len(routes) >= cfg.max_routes:
+                break
             if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
                 break
             if cfg.max_nodes > 0:
@@ -307,16 +446,18 @@ def search_all_routes(
             else:
                 slice_budget = base_slice
             _run_package_slice(
-                runtime, st, cfg, slice_budget, visit_cap, seen_route_keys, routes,
+                runtime, st, cfg, max_board_mode, slice_budget, visit_cap,
+                seen_route_keys, best_by_field, routes,
                 is_cancelled, on_progress, t0, total_nodes_ref, idx, len(states), round_num,
             )
 
     best_closest: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
+    best_metric = -1.0
     for st in states:
-        if goal_matched_count(st.closest_snap["field"], cfg.goal_codes) >= goal_matched_count(best_closest["field"], cfg.goal_codes):
+        if st.closest_match >= best_metric:
+            best_metric = st.closest_match
             best_closest = st.closest_snap
 
-    # Aggregate unique auto-added cards for overview
     all_added_m: Dict[int, str] = {}
     all_added_e: Dict[int, str] = {}
     for p in packages:
@@ -327,6 +468,7 @@ def search_all_routes(
 
     return {
         "cancelled": is_cancelled(),
+        "mode": "max_endboard" if max_board_mode else "target_goal",
         "routes": routes,
         "nodes": total_nodes_ref[0],
         "ms": int((time.time() - t0) * 1000),
