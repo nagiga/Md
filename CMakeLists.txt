@@ -14,7 +14,7 @@ list(FILTER LUA_SOURCES EXCLUDE REGEX "(lua|luac)\\.c$")
 # Compile Lua as C++ to match Fluorohydride/ygopro-core symbol linkage
 set_source_files_properties(${LUA_SOURCES} PROPERTIES LANGUAGE CXX)
 
-add_library(ocgcore SHARED ${OCGCORE_SOURCES} ${LUA_SOURCES})
+add_library(ocgcore SHARED ${OCGCORE_SOURCES} ${LUA_SOURCES} bridge_helper.cpp)
 target_include_directories(ocgcore PUBLIC "${OCGCORE_DIR}" "${LUA_DIR}/src")
 if(WIN32)
   target_compile_definitions(ocgcore PRIVATE OCGCORE_EXPORT_FUNCTIONS)

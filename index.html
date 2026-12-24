@@ -102,15 +102,15 @@
     </div>
     <div class="row">
       <select id="maxRoutes" class="grow" aria-label="最多路線數">
-        <option value="5">最多列出 5 條路線</option>
         <option value="10" selected>最多列出 10 條路線</option>
         <option value="25">最多列出 25 條路線</option>
         <option value="50">最多列出 50 條路線</option>
+        <option value="100">最多列出 100 條路線</option>
       </select>
       <select id="maxNodes" class="grow" aria-label="搜尋上限">
-        <option value="10000">標準 · 10,000 狀態</option>
-        <option value="50000">深入 · 50,000 狀態</option>
-        <option value="0" selected>無限制（手動取消）</option>
+        <option value="20000">標準 · 20,000 狀態</option>
+        <option value="100000">深入 · 100,000 狀態</option>
+        <option value="0" selected>無限制（多輪持續深入）</option>
       </select>
     </div>
     <label class="row" style="font-size:13px;cursor:pointer">
@@ -524,8 +524,24 @@ $('copyBtn').onclick = () => {
   $('progText').textContent = '已複製目前路線步驟。';
 };
 
+function syncAiModelOptions(){
+  const prov = $('aiProvider').value;
+  const sel = $('aiModelPreset');
+  const cur = sel.value;
+  Array.from(sel.options).forEach(opt => {
+    if (!opt.value) { opt.hidden = false; return; }
+    const isGem = opt.value.startsWith('gemini');
+    const isOai = opt.value.startsWith('gpt-');
+    opt.hidden = (prov === 'gemini' && isOai) || (prov === 'openai' && isGem);
+  });
+  if (prov === 'gemini' && cur.startsWith('gpt-')) sel.value = 'gemini-2.5-flash';
+  else if (prov === 'openai' && cur.startsWith('gemini')) sel.value = 'gpt-4o-mini';
+  const custom = $('aiModel').value.trim().toLowerCase();
+  if ((prov === 'gemini' && custom.startsWith('gpt-')) || (prov === 'openai' && custom.startsWith('gemini'))) $('aiModel').value = '';
+}
 try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; $('aiModelPreset').value = localStorage.getItem('md_ai_preset') || ''; }catch(e){}
-['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
+syncAiModelOptions();
+['aiProvider','aiKey','aiModel','aiModelPreset'].forEach(id => $(id).addEventListener('change', () => { if (id === 'aiProvider') syncAiModelOptions(); try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); localStorage.setItem('md_ai_preset', $('aiModelPreset').value); }catch(e){} }));
 checkStatus();
 renderBoxes();
 </script>

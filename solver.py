@@ -4,14 +4,14 @@ Combines:
   1. Master Duel Banlist enforcement (auto-excludes MD forbidden cards)
   2. Full-Pool Effect Graph multi-package discovery
   3. Optional LLM (Gemini / OpenAI) creative bridge ideation
-  4. 100% real-rule `ocgcore` multi-route verification
+  4. 100% real-rule `ocgcore` multi-route verification with multi-round deepening
 """
 from __future__ import annotations
 
 import heapq
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from discovery import (
@@ -67,8 +67,8 @@ class SearchConfig:
     goal_codes: List[int]
     exact: bool = False
     max_routes: int = 10
-    max_nodes: int = 20000  # 0 = unlimited
-    max_depth: int = 35
+    max_nodes: int = 20000  # 0 = unlimited (multi-round deepening)
+    max_depth: int = 60
     md_banlist: bool = True
     auto_bridge: bool = True
     ai_provider: str = ""   # "", "gemini", "openai"
@@ -76,11 +76,22 @@ class SearchConfig:
     ai_model: str = ""
 
 
-def _search_single_package(
+@dataclass
+class _PackageState:
+    pkg: CandidatePackage
+    heap: List[Tuple[float, int, List[Dict[str, Any]], List[str]]] = field(default_factory=list)
+    order: int = 0
+    seen_visits: Dict[Tuple, int] = field(default_factory=dict)
+    closest_snap: Dict[str, List[int]] = field(default_factory=dict)
+    closest_match: int = -1
+
+
+def _run_package_slice(
     runtime: OCGCoreRuntime,
-    pkg: CandidatePackage,
+    st: _PackageState,
     cfg: SearchConfig,
-    node_budget: int,
+    slice_budget: int,
+    visit_cap: int,
     seen_route_keys: set,
     routes: List[Dict[str, Any]],
     is_cancelled: Callable[[], bool],
@@ -89,32 +100,30 @@ def _search_single_package(
     total_nodes_ref: List[int],
     pkg_idx: int,
     pkg_total: int,
-) -> Dict[str, List[int]]:
-    heap: List[Tuple[float, int, List[Dict[str, Any]], List[str]]] = []
-    order = 0
-    heapq.heappush(heap, (0.0, order, [], []))
-    seen_visits: Dict[Tuple, int] = {}
-    visit_cap = max(1, min(cfg.max_routes, 4))
-    local_nodes = 0
-    closest_snap: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
-    closest_match = -1
+    round_num: int,
+) -> None:
+    pkg = st.pkg
+    slice_nodes = 0
+    stage_label = f"第 {round_num} 輪 · 驗證 {pkg_idx}/{pkg_total}：{pkg.name}"
 
-    while heap and (node_budget == 0 or local_nodes < node_budget):
+    while st.heap and (slice_budget == 0 or slice_nodes < slice_budget):
         if is_cancelled() or len(routes) >= cfg.max_routes:
             break
+        if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
+            break
 
-        _score, _ord, action_log, labels_log = heapq.heappop(heap)
-        local_nodes += 1
+        _score, _ord, action_log, labels_log = heapq.heappop(st.heap)
+        slice_nodes += 1
         total_nodes_ref[0] += 1
 
         if on_progress and total_nodes_ref[0] % 40 == 0:
             on_progress({
                 "nodes": total_nodes_ref[0],
-                "queue_len": len(heap),
+                "queue_len": len(st.heap),
                 "routes_found": len(routes),
                 "routes": list(routes),
                 "ms": int((time.time() - t0) * 1000),
-                "stage": f"驗證 {pkg_idx}/{pkg_total}：{pkg.name}",
+                "stage": stage_label,
             })
 
         sess = runtime.create_session(pkg.main_deck, pkg.extra_deck, cfg.hand_codes, cfg.init_grave)
@@ -133,9 +142,9 @@ def _search_single_package(
 
             snap = sess.snapshot()
             matched = goal_matched_count(snap["field"], cfg.goal_codes)
-            if matched > closest_match:
-                closest_match = matched
-                closest_snap = snap
+            if matched > st.closest_match:
+                st.closest_match = matched
+                st.closest_snap = snap
 
             if is_win(snap["field"], cfg.goal_codes, cfg.exact):
                 rkey = tuple(labels_log)
@@ -156,11 +165,11 @@ def _search_single_package(
                     if on_progress:
                         on_progress({
                             "nodes": total_nodes_ref[0],
-                            "queue_len": len(heap),
+                            "queue_len": len(st.heap),
                             "routes_found": len(routes),
                             "routes": list(routes),
                             "ms": int((time.time() - t0) * 1000),
-                            "stage": f"驗證 {pkg_idx}/{pkg_total}：{pkg.name}",
+                            "stage": stage_label,
                         })
                     if len(routes) >= cfg.max_routes:
                         break
@@ -170,21 +179,19 @@ def _search_single_package(
                 continue
 
             sig = state_signature(snap, dec.msg_type)
-            visits = seen_visits.get(sig, 0)
+            visits = st.seen_visits.get(sig, 0)
             if visits >= visit_cap:
                 continue
-            seen_visits[sig] = visits + 1
+            st.seen_visits[sig] = visits + 1
 
             for opt in dec.options:
-                order += 1
+                st.order += 1
                 next_log = action_log + [{"resp_type": opt["resp_type"], "resp": opt["resp"]}]
                 next_labels = labels_log + [opt["label"]]
                 prio = len(next_log) - matched * 2.5
-                heapq.heappush(heap, (prio, order, next_log, next_labels))
+                heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
             sess.close()
-
-    return closest_snap
 
 
 def search_all_routes(
@@ -263,21 +270,45 @@ def search_all_routes(
     routes: List[Dict[str, Any]] = []
     seen_route_keys: set = set()
     total_nodes_ref = [0]
-    per_pkg_budget = 0 if cfg.max_nodes == 0 else max(1500, cfg.max_nodes // max(1, len(packages)))
-    # In unlimited mode with multiple packages, cap each package slice so we actually explore all packages!
-    if cfg.max_nodes == 0 and len(packages) > 1:
-        per_pkg_budget = 6000
+    visit_cap = max(4, min(cfg.max_routes, 12))
 
-    best_closest: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
-    for idx, pkg in enumerate(packages, 1):
+    # Persistent state per package for multi-round round-robin deepening
+    states: List[_PackageState] = []
+    for pkg in packages:
+        st = _PackageState(
+            pkg=pkg,
+            closest_snap={"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []},
+        )
+        heapq.heappush(st.heap, (0.0, 0, [], []))
+        states.append(st)
+
+    round_num = 0
+    base_slice = 8000 if len(states) > 1 else 0
+    while any(st.heap for st in states):
         if is_cancelled() or len(routes) >= cfg.max_routes:
             break
-        snap = _search_single_package(
-            runtime, pkg, cfg, per_pkg_budget, seen_route_keys, routes,
-            is_cancelled, on_progress, t0, total_nodes_ref, idx, len(packages),
-        )
-        if goal_matched_count(snap["field"], cfg.goal_codes) >= goal_matched_count(best_closest["field"], cfg.goal_codes):
-            best_closest = snap
+        if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
+            break
+        round_num += 1
+        for idx, st in enumerate(states, 1):
+            if not st.heap or is_cancelled() or len(routes) >= cfg.max_routes:
+                continue
+            if cfg.max_nodes > 0 and total_nodes_ref[0] >= cfg.max_nodes:
+                break
+            if cfg.max_nodes > 0:
+                rem = cfg.max_nodes - total_nodes_ref[0]
+                slice_budget = min(rem, base_slice) if base_slice > 0 else rem
+            else:
+                slice_budget = base_slice
+            _run_package_slice(
+                runtime, st, cfg, slice_budget, visit_cap, seen_route_keys, routes,
+                is_cancelled, on_progress, t0, total_nodes_ref, idx, len(states), round_num,
+            )
+
+    best_closest: Dict[str, List[int]] = {"field": [], "hand": cfg.hand_codes, "grave": cfg.init_grave, "banish": []}
+    for st in states:
+        if goal_matched_count(st.closest_snap["field"], cfg.goal_codes) >= goal_matched_count(best_closest["field"], cfg.goal_codes):
+            best_closest = st.closest_snap
 
     # Aggregate unique auto-added cards for overview
     all_added_m: Dict[int, str] = {}

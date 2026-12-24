@@ -493,28 +493,49 @@ class OCGCoreRuntime:
         lib = ctypes.CDLL(path)
         self.lib = lib
 
+        # Optional C++ ABI-safe helper compiled into libocgcore (handles uint16_t setcode[16] vs uint64_t)
+        fill_fn = getattr(lib, "fill_card_data", None)
+        if fill_fn is not None:
+            fill_fn.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint64,
+                ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+            ]
+            fill_fn.restype = None
+
         # Callback types
-        CARD_READER_T = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(CardDataC))
+        CARD_READER_T = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
         SCRIPT_READER_T = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int))
         MSG_HANDLER_T = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32)
 
         def card_reader(code: int, data_ptr: Any) -> int:
             c = self.card_db.get(code)
-            if not c:
+            if not c or not data_ptr:
                 return 0
-            d = data_ptr.contents
-            d.code = c.code
-            d.alias = c.alias
-            d.setcode = c.setcode
-            d.type = c.ctype
-            d.level = c.level
-            d.attribute = c.attribute
-            d.race = c.race
-            d.attack = c.attack
-            d.defense = c.defense
-            d.lscale = c.lscale
-            d.rscale = c.rscale
-            d.link_marker = c.link_marker
+            if fill_fn is not None:
+                fill_fn(
+                    data_ptr,
+                    c.code, c.alias, c.setcode,
+                    c.ctype, c.level, c.attribute, c.race,
+                    c.attack, c.defense,
+                    c.lscale, c.rscale, c.link_marker,
+                )
+            else:
+                d = ctypes.cast(data_ptr, ctypes.POINTER(CardDataC)).contents
+                d.code = c.code
+                d.alias = c.alias
+                d.setcode = c.setcode
+                d.type = c.ctype
+                d.level = c.level
+                d.attribute = c.attribute
+                d.race = c.race
+                d.attack = c.attack
+                d.defense = c.defense
+                d.lscale = c.lscale
+                d.rscale = c.rscale
+                d.link_marker = c.link_marker
             return 0
 
         def script_reader(name_b: bytes, len_ptr: Any) -> int:

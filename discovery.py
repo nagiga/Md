@@ -319,7 +319,9 @@ def generate_ai_packages(
 
     try:
         if ai_provider == "gemini":
-            model = ai_model.strip() or "gemini-2.5-flash"
+            model = ai_model.strip()
+            if not model or model.lower().startswith(("gpt-", "o1", "o3", "o4")):
+                model = "gemini-2.5-flash"
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={ai_api_key}"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
@@ -335,7 +337,9 @@ def generate_ai_packages(
                 data = json.loads(resp.read().decode("utf-8"))
             text = data["candidates"][0]["content"]["parts"][0]["text"]
         elif ai_provider == "openai":
-            model = ai_model.strip() or "gpt-4o-mini"
+            model = ai_model.strip()
+            if not model or model.lower().startswith("gemini"):
+                model = "gpt-4o-mini"
             url = "https://api.openai.com/v1/chat/completions"
             payload = {
                 "model": model,

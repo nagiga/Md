@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY CMakeLists.txt ./
+COPY CMakeLists.txt bridge_helper.cpp ./
 
 RUN mkdir -p vendor data/i18n bin \
     && git clone --depth 1 https://github.com/Fluorohydride/ygopro-core.git vendor/ygopro-core \
