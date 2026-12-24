@@ -152,7 +152,7 @@ class SearchConfig:
     exact: bool = False
     max_routes: int = 10
     max_nodes: int = 20000  # 0 = unlimited (multi-round deepening)
-    max_depth: int = 60
+    max_depth: int = 90
     md_banlist: bool = True
     auto_bridge: bool = True
     ai_provider: str = ""   # "", "gemini", "openai"
@@ -396,7 +396,13 @@ def _run_package_slice(
                 }]
                 act_bonus = _action_priority_bonus(opt["label"])
                 if max_board_mode:
-                    prio = -matched_metric + act_bonus + len(next_log) * 0.15
+                    # Reward combo momentum (graveyard resources + Extra Deck climbs) so extenders explore deeply instead of stopping at 1st Link-2
+                    gy_momentum = min(len(snap.get("grave", [])), 12) * 2.2
+                    extra_momentum = sum(
+                        1 for s in next_labels
+                        if isinstance(s, dict) and s.get("code") and (cm := runtime.card_db.get(s["code"])) and cm.is_extra
+                    ) * 4.5
+                    prio = -(matched_metric * 0.75 + gy_momentum + extra_momentum) + act_bonus + len(next_log) * 0.1
                 else:
                     prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))

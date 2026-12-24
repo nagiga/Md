@@ -904,19 +904,40 @@ class DuelSession:
                     last_decision = decode_select_sum(payload, self.rt.card_db)
                     break
                 if mtype == MSG_SELECT_CHAIN:
-                    last_decision = decode_select_chain(payload, self.rt.card_db)
+                    dec_c = decode_select_chain(payload, self.rt.card_db)
+                    if dec_c.player == 0 and len(dec_c.options) == 1:
+                        # Auto-resolve when only 1 choice exists (e.g. forced single trigger or nothing to chain)
+                        self.send_response(dec_c.options[0])
+                        last_decision = None
+                        pos = mlen
+                        break
+                    last_decision = dec_c
                     break
                 if mtype in (MSG_SELECT_EFFECTYN, MSG_SELECT_YESNO):
                     last_decision = decode_yesno(payload, mtype, self.rt.card_db)
                     break
                 if mtype == MSG_SELECT_OPTION:
-                    last_decision = decode_option(payload)
+                    dec_o = decode_option(payload)
+                    if len(dec_o.options) == 1:
+                        self.send_response(dec_o.options[0])
+                        last_decision = None
+                        pos = mlen
+                        break
+                    last_decision = dec_o
                     break
                 if mtype == MSG_SELECT_POSITION:
-                    last_decision = decode_position(payload, self.rt.card_db)
+                    # Auto-pick Face-Up Attack (or first legal position) to avoid 2x branching per summon
+                    dec_p = decode_position(payload, self.rt.card_db)
+                    self.send_response(dec_p.options[0])
+                    last_decision = None
+                    pos = mlen
                     break
                 if mtype == MSG_SELECT_PLACE:
-                    last_decision = decode_place(payload)
+                    # Auto-pick first legal open zone (handles EMZ #5/#6 automatically) to avoid 2x branching per summon
+                    dec_pl = decode_place(payload)
+                    self.send_response(dec_pl.options[0])
+                    last_decision = None
+                    pos = mlen
                     break
                 if mtype == MSG_WIN:
                     return None

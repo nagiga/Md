@@ -101,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                 exact=bool(body.get("exact", False)),
                 max_routes=int(body.get("max_routes", 10)),
                 max_nodes=int(body.get("max_nodes", 20000)),
-                max_depth=int(body.get("max_depth", 60)),
+                max_depth=int(body.get("max_depth", 90)),
                 md_banlist=bool(body.get("md_banlist", True)),
                 auto_bridge=bool(body.get("auto_bridge", True)),
                 ai_provider=str(body.get("ai_provider", "")),
