@@ -437,6 +437,114 @@ def decode_place(buf: bytes) -> DecisionPoint:
     return DecisionPoint(msg_type=MSG_SELECT_PLACE, player=player, options=options, raw=buf)
 
 
+
+
+def decode_select_unselect_card(buf: bytes, card_db: CardDB) -> DecisionPoint:
+    """Decodes MSG_SELECT_UNSELECT_CARD (26) used by Link/Xyz/modern Extra Deck summons."""
+    r = BinReader(buf)
+    player = r.u8()
+    finishable = r.u8()
+    cancelable = r.u8()
+    _min_c = r.u8()
+    _max_c = r.u8()
+    select_cnt = r.u8()
+    select_cards = []
+    for i in range(select_cnt):
+        if r.remaining() < 8:
+            break
+        code = r.u32()
+        con = r.u8()
+        loc = r.u8()
+        seq = r.u8()
+        sub = r.u8()
+        select_cards.append({"idx": i, "code": code, "loc": loc, "seq": seq, "name": card_db.name_of(code)})
+
+    options: List[Dict[str, Any]] = []
+    if finishable:
+        options.append({"label": "確認素材完成召喚", "resp_type": "int", "resp": -1})
+    for c in select_cards[:12]:
+        options.append({
+            "label": f"選取素材：{c['name']}",
+            "code": c["code"],
+            "resp_type": "bytes",
+            "resp": bytes([1, c["idx"]]),
+        })
+    if cancelable and not finishable:
+        options.append({"label": "取消選取", "resp_type": "int", "resp": -1})
+    if not options:
+        options.append({"label": "確認", "resp_type": "int", "resp": -1})
+    return DecisionPoint(msg_type=MSG_SELECT_UNSELECT_CARD, player=player, options=options, raw=buf)
+
+
+def decode_select_sum(buf: bytes, card_db: CardDB) -> DecisionPoint:
+    """Decodes MSG_SELECT_SUM (23) used by Synchro / Ritual summons."""
+    r = BinReader(buf)
+    select_mode = r.u8()  # 0 = exact sum == acc, 1 = sum >= acc
+    player = r.u8()
+    acc = r.u32()
+    min_c = r.u8()
+    max_c = r.u8()
+    must_cnt = r.u8()
+    must_cards = []
+    must_sum = 0
+    for i in range(must_cnt):
+        if r.remaining() < 11:
+            break
+        code = r.u32()
+        _con, _loc, _seq = r.u8(), r.u8(), r.u8()
+        oparam = r.u32()
+        must_sum += (oparam & 0xFFFF)
+        must_cards.append({"code": code, "name": card_db.name_of(code)})
+
+    sel_cnt = r.u8() if r.remaining() >= 1 else 0
+    sel_cards = []
+    for i in range(sel_cnt):
+        if r.remaining() < 11:
+            break
+        code = r.u32()
+        _con, _loc, _seq = r.u8(), r.u8(), r.u8()
+        oparam = r.u32()
+        v1 = oparam & 0xFFFF
+        v2 = (oparam >> 16) & 0xFFFF
+        vals = [v1] + ([v2] if v2 and v2 != v1 else [])
+        sel_cards.append({"idx": i, "code": code, "name": card_db.name_of(code), "vals": vals})
+
+    from itertools import combinations, product
+    options: List[Dict[str, Any]] = []
+    need_min = max(0, min_c - must_cnt)
+    need_max = min(len(sel_cards), max(need_min, (max_c - must_cnt) if max_c else len(sel_cards)))
+    pick_pool = list(range(min(len(sel_cards), 10)))
+
+    for k in range(need_min, min(need_max, 4) + 1):
+        for comb in combinations(pick_pool, k):
+            val_lists = [sel_cards[i]["vals"] for i in comb]
+            ok = False
+            for chosen_vals in product(*val_lists):
+                total = must_sum + sum(chosen_vals)
+                if (select_mode == 0 and total == acc) or (select_mode == 1 and total >= acc):
+                    ok = True
+                    break
+            if ok:
+                indices = list(range(must_cnt)) + [must_cnt + i for i in comb]
+                payload = bytes([len(indices)]) + bytes(indices)
+                names = [c["name"] for c in must_cards] + [sel_cards[i]["name"] for i in comb]
+                codes = [c["code"] for c in must_cards] + [sel_cards[i]["code"] for i in comb]
+                options.append({
+                    "label": "同步/儀式素材：" + "＋".join(names),
+                    "codes": codes,
+                    "resp_type": "bytes",
+                    "resp": payload,
+                })
+                if len(options) >= 16:
+                    break
+        if len(options) >= 16:
+            break
+
+    if not options:
+        options.append({"label": "取消", "resp_type": "int", "resp": -1})
+    return DecisionPoint(msg_type=MSG_SELECT_SUM, player=player, options=options, raw=buf)
+
+
 class OCGCoreRuntime:
     """Loads libocgcore (.so/.dylib/.dll) and manages Lua script & card_data callbacks."""
     def __init__(self, base_dir: str):
@@ -686,11 +794,23 @@ class DuelSession:
             while pos < mlen:
                 mtype = raw[pos]
                 payload = raw[pos + 1:]
+                if mtype == MSG_HINT and pos + 7 <= mlen:
+                    pos += 7
+                    continue
+                if mtype == MSG_WAITING:
+                    pos += 1
+                    continue
                 if mtype == MSG_SELECT_IDLECMD:
                     last_decision = decode_idle_cmd(payload, self.rt.card_db)
                     break
                 if mtype in (MSG_SELECT_CARD, MSG_SELECT_TRIBUTE):
                     last_decision = decode_select_card(payload, self.rt.card_db, is_tribute=(mtype == MSG_SELECT_TRIBUTE))
+                    break
+                if mtype == MSG_SELECT_UNSELECT_CARD:
+                    last_decision = decode_select_unselect_card(payload, self.rt.card_db)
+                    break
+                if mtype == MSG_SELECT_SUM:
+                    last_decision = decode_select_sum(payload, self.rt.card_db)
                     break
                 if mtype == MSG_SELECT_CHAIN:
                     last_decision = decode_select_chain(payload, self.rt.card_db)
@@ -710,6 +830,10 @@ class DuelSession:
                 if mtype == MSG_WIN:
                     return None
                 break
+            if last_decision is None and (res & 0x10000):
+                # Fallback for any rare unhandled waiting prompt so the duel does not stall
+                self.send_response({"resp_type": "int", "resp": -1})
+                continue
             if last_decision is not None:
                 # Auto-pass opponent prompts
                 if last_decision.player == 1:

@@ -58,6 +58,7 @@ def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, 
     """Scores an endboard by Extra/Boss monsters, disruption text, ATK, and follow-up."""
     score = 0.0
     monsters = 0
+    extra_cnt = 0
     disruptors = 0
     for code in snap.get("field", []):
         m = card_db.get(code)
@@ -69,20 +70,26 @@ def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, 
         if is_mon:
             monsters += 1
             if m.is_extra:
-                score += 12.0 + min(m.level, 12) * 2.2
+                extra_cnt += 1
+                score += 24.0 + min(m.level, 12) * 3.5
             else:
-                score += 6.0 + min(m.level, 10) * 1.0
+                score += 5.0 + min(m.level, 10) * 0.8
             if m.attack > 0:
                 score += min(m.attack, 5000) / 1000.0
             desc_l = (m.desc or "").lower()
             if any(kw in desc_l for kw in DISRUPTION_KEYWORDS):
-                score += 5.0
+                score += 6.0
                 disruptors += 1
         else:
-            score += 2.5
-    score += len(snap.get("hand", [])) * 1.2
+            score += 2.0
+    score += len(snap.get("hand", [])) * 1.0
     score += min(len(snap.get("grave", [])), 8) * 0.25
-    label = f"強度 {score:.1f}（{monsters} 怪" + (f" · {disruptors} 干擾" if disruptors else "") + "）"
+    parts = [f"{extra_cnt} 額外" if extra_cnt else f"{monsters} 怪"]
+    if extra_cnt and monsters > extra_cnt:
+        parts.append(f"共 {monsters} 怪")
+    if disruptors:
+        parts.append(f"{disruptors} 干擾")
+    label = f"強度 {score:.1f}（{' · '.join(parts)}）"
     return round(score, 2), label
 
 
