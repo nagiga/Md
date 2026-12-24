@@ -320,21 +320,40 @@ def generate_ai_packages(
     try:
         if ai_provider == "gemini":
             model = ai_model.strip()
-            if not model or model.lower().startswith(("gpt-", "o1", "o3", "o4")):
-                model = "gemini-2.5-flash"
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={ai_api_key}"
-            payload = {
+            if not model or model.lower().startswith(("gpt-", "o1", "o3", "o4")) or model.lower() in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"):
+                model = "gemini-flash-latest"
+            payload_bytes = json.dumps({
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7},
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            }).encode("utf-8")
+
+            def _call_gemini(mname: str) -> Dict[str, Any]:
+                mname = mname.replace("models/", "")
+                u = f"https://generativelanguage.googleapis.com/v1beta/models/{mname}:generateContent?key={ai_api_key}"
+                rq = urllib.request.Request(u, data=payload_bytes, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(rq, timeout=15) as rp:
+                    return json.loads(rp.read().decode("utf-8"))
+
+            try:
+                data = _call_gemini(model)
+            except urllib.error.HTTPError as he:
+                if he.code == 404:
+                    # Live-discover available generateContent Gemini model from user's API key
+                    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={ai_api_key}"
+                    with urllib.request.urlopen(list_url, timeout=10) as lr:
+                        models_json = json.loads(lr.read().decode("utf-8"))
+                    cands = [
+                        m["name"].replace("models/", "")
+                        for m in models_json.get("models", [])
+                        if "generateContent" in (m.get("supportedGenerationMethods") or [])
+                        and "gemini" in m.get("name", "").lower()
+                        and "embedding" not in m.get("name", "").lower()
+                    ]
+                    flash_cands = [c for c in cands if "flash" in c.lower()]
+                    picked = (flash_cands or cands or ["gemini-3.8-flash"])[0]
+                    data = _call_gemini(picked)
+                else:
+                    raise
             text = data["candidates"][0]["content"]["parts"][0]["text"]
         elif ai_provider == "openai":
             model = ai_model.strip()

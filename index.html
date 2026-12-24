@@ -145,9 +145,10 @@
           <option value="openai">OpenAI API</option>
         </select>
         <select id="aiModelPreset" style="width:100%" aria-label="預設模型">
-          <option value="">使用預設模型（Gemini 2.5 Flash / GPT-4o-mini）</option>
-          <option value="gemini-2.5-flash">gemini-2.5-flash（快、免費額度高）</option>
-          <option value="gemini-2.5-pro">gemini-2.5-pro（最強推理）</option>
+          <option value="">使用預設模型（Gemini Flash Latest / GPT-4o-mini）</option>
+          <option value="gemini-flash-latest">gemini-flash-latest（自動對應最新 Flash）</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+          <option value="gemini-4-argon">gemini-4-argon</option>
           <option value="gpt-4o-mini">gpt-4o-mini</option>
           <option value="gpt-4o">gpt-4o</option>
         </select>
@@ -584,7 +585,7 @@ function syncAiModelOptions(){
     const isOai = opt.value.startsWith('gpt-');
     opt.hidden = (prov === 'gemini' && isOai) || (prov === 'openai' && isGem);
   });
-  if (prov === 'gemini' && cur.startsWith('gpt-')) sel.value = 'gemini-2.5-flash';
+  if (prov === 'gemini' && cur.startsWith('gpt-')) sel.value = 'gemini-flash-latest';
   else if (prov === 'openai' && cur.startsWith('gemini')) sel.value = 'gpt-4o-mini';
   const custom = $('aiModel').value.trim().toLowerCase();
   if ((prov === 'gemini' && custom.startsWith('gpt-')) || (prov === 'openai' && custom.startsWith('gemini'))) $('aiModel').value = '';

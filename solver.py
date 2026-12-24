@@ -23,10 +23,10 @@ from ocg_bridge import CardDB, OCGCoreRuntime
 
 _GRAPH_CACHE: Dict[int, EffectGraphIndex] = {}
 
-DISRUPTION_KEYWORDS = (
-    "無效", "無効", "negate", "破壞", "破壊", "destroy",
-    "除外", "banish", "相手ターン", "對手回合", "quick effect", "彈回", "返回手牌",
-)
+NEGATE_KEYWORDS = ("無效", "無効", "negate")
+FLOODGATE_KEYWORDS = ("不能特殊召喚", "特殊召喚できない", "不能發動", "発動できない", "cannot activate", "cannot special summon")
+QUICK_KEYWORDS = ("對手回合", "相手ターン", "雙方回合", "お互いのターン", "quick effect", "誘發即時")
+REMOVAL_KEYWORDS = ("破壞", "破壊", "destroy", "除外", "banish", "彈回", "返回手牌", "返回卡組", "裏側", "控制權", "送去墓地", "墓地へ送る", "墓地送")
 
 
 def _get_graph(runtime: OCGCoreRuntime) -> EffectGraphIndex:
@@ -55,41 +55,79 @@ def is_win(field_codes: List[int], goal_codes: List[int], exact: bool) -> bool:
 
 
 def endboard_score(snap: Dict[str, List[int]], card_db: CardDB) -> Tuple[float, str]:
-    """Scores an endboard by Extra/Boss monsters, disruption text, ATK, and follow-up."""
+    """
+    Scores an endboard primarily by:
+      1. Disruption count (negates, quick-effect removal/bounce/banish, floodgates, interactive traps/quick-play spells)
+      2. Total monster ATK on field
+      3. Backrow (Spell/Trap zone) count
+      + Extra Deck boss bonus & hand follow-up tie-breaker.
+    """
     score = 0.0
-    monsters = 0
+    disruptions = 0
+    total_atk = 0
+    backrow_cnt = 0
     extra_cnt = 0
-    disruptors = 0
-    for code in snap.get("field", []):
+
+    mzone = snap.get("mzone")
+    szone = snap.get("szone")
+    if mzone is None and szone is None:
+        mzone, szone = [], []
+        for code in snap.get("field", []):
+            m = card_db.get(code)
+            if m and not (m.ctype & 0x1):
+                szone.append(code)
+            else:
+                mzone.append(code)
+
+    for code in (mzone or []):
         m = card_db.get(code)
         if not m:
-            score += 4.0
-            monsters += 1
+            score += 3.0
             continue
-        is_mon = bool(m.ctype & 0x1)
-        if is_mon:
-            monsters += 1
-            if m.is_extra:
-                extra_cnt += 1
-                score += 24.0 + min(m.level, 12) * 3.5
-            else:
-                score += 5.0 + min(m.level, 10) * 0.8
-            if m.attack > 0:
-                score += min(m.attack, 5000) / 1000.0
+        atk = max(0, int(m.attack or 0))
+        total_atk += atk
+        score += (atk / 1000.0) * 4.0
+        if m.is_extra:
+            extra_cnt += 1
+            score += 6.0
+
+        desc_l = (m.desc or "").lower()
+        has_neg = any(k in desc_l for k in NEGATE_KEYWORDS)
+        has_flood = any(k in desc_l for k in FLOODGATE_KEYWORDS)
+        has_quick_rem = any(k in desc_l for k in QUICK_KEYWORDS) and any(k in desc_l for k in REMOVAL_KEYWORDS)
+        if has_neg:
+            disruptions += 1
+            score += 25.0
+        elif has_flood:
+            disruptions += 1
+            score += 22.0
+        elif has_quick_rem:
+            disruptions += 1
+            score += 20.0
+
+    for code in (szone or []):
+        backrow_cnt += 1
+        score += 8.0
+        m = card_db.get(code)
+        if m:
             desc_l = (m.desc or "").lower()
-            if any(kw in desc_l for kw in DISRUPTION_KEYWORDS):
-                score += 6.0
-                disruptors += 1
-        else:
-            score += 2.0
+            is_trap_or_qp = bool(m.ctype & 0x4) or bool(m.ctype & 0x10000)
+            if is_trap_or_qp and (
+                any(k in desc_l for k in NEGATE_KEYWORDS)
+                or any(k in desc_l for k in REMOVAL_KEYWORDS)
+                or any(k in desc_l for k in FLOODGATE_KEYWORDS)
+            ):
+                disruptions += 1
+                score += 18.0
+
     score += len(snap.get("hand", [])) * 1.0
-    score += min(len(snap.get("grave", [])), 8) * 0.25
-    parts = [f"{extra_cnt} 額外" if extra_cnt else f"{monsters} 怪"]
-    if extra_cnt and monsters > extra_cnt:
-        parts.append(f"共 {monsters} 怪")
-    if disruptors:
-        parts.append(f"{disruptors} 干擾")
-    label = f"強度 {score:.1f}（{' · '.join(parts)}）"
+    score += min(len(snap.get("grave", [])), 8) * 0.2
+    # Extra Deck synergy bonus so real Extra Deck endboards clearly outrank plain Normal Summons
+    if extra_cnt > 0:
+        score += extra_cnt * 10.0
+    if len(mzone or []) + backrow_cnt >= 2:
+        score += min(len(mzone or []) + backrow_cnt, 5) * 3.0
+    label = f"強度 {score:.1f}（{disruptions} 干擾 · {extra_cnt} 額外 · 總攻 {total_atk} · {backrow_cnt} 後台）"
     return round(score, 2), label
 
 
@@ -132,13 +170,32 @@ class _PackageState:
     closest_match: float = -1.0
 
 
+def _action_priority_bonus(label: str) -> float:
+    """Steers Best-First search to dive into real combos (Extra summons & effects) instead of passive sets."""
+    if not label:
+        return 0.0
+    if label.startswith(("確認素材完成召喚", "特殊召喚", "同步/儀式素材", "選取素材")):
+        return -6.0
+    if label.startswith(("連鎖發動", "發動效果")):
+        return -4.5
+    if label.startswith(("通常召喚", "選擇：", "是（")):
+        return -2.0
+    if label.startswith(("裡側守備蓋放", "變更表示形式", "否（", "不連鎖", "取消")):
+        return +8.0
+    return 0.0
+
+
 def _record_best_endboard(
     best_by_field: Dict[Tuple[int, ...], Dict[str, Any]],
     routes: List[Dict[str, Any]],
     max_routes: int,
     route_obj: Dict[str, Any],
 ) -> bool:
-    """Maintains top `max_routes` strongest distinct endboards sorted by score desc."""
+    """
+    Maintains top `max_routes` strongest distinct endboards.
+    Strictly prioritizes genuine combo boards (Extra Deck / >=2 disruptions or >=3 steps)
+    over trivial 1-step 'slap a card on field' states.
+    """
     fkey = tuple(sorted(x["code"] for x in route_obj["final_field"]))
     if not fkey:
         return False
@@ -149,9 +206,20 @@ def _record_best_endboard(
     ):
         return False
     best_by_field[fkey] = route_obj
+    all_vals = list(best_by_field.values())
+    # If any genuine combo board exists (Extra Deck monster, >=2 field cards, or >=3 steps), hide trivial 1-card slaps
+    real_combos = [
+        r for r in all_vals
+        if r.get("extra_count", 0) > 0 or len(r.get("final_field", [])) >= 2 or len(r.get("steps", [])) >= 3
+    ]
+    pool = real_combos if real_combos else all_vals
     ranked = sorted(
-        best_by_field.values(),
-        key=lambda r: (-r["score"], len(r["steps"])),
+        pool,
+        key=lambda r: (
+            -(1 if r.get("extra_count", 0) > 0 else 0),
+            -r["score"],
+            len(r["steps"]),
+        ),
     )[:max_routes]
     routes[:] = ranked
     return True
@@ -231,6 +299,7 @@ def _run_package_slice(
                         "rationale": pkg.rationale,
                         "score": bscore,
                         "score_label": blabel,
+                        "extra_count": sum(1 for c in snap["field"] if (m := runtime.card_db.get(c)) and m.is_extra),
                         "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                         "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
                         "steps": step_texts,
@@ -307,10 +376,11 @@ def _run_package_slice(
                     "code": opt_code,
                     "codes": list(opt.get("codes") or ([opt_code] if opt_code else [])),
                 }]
+                act_bonus = _action_priority_bonus(opt["label"])
                 if max_board_mode:
-                    prio = -matched_metric + len(next_log) * 0.4
+                    prio = -matched_metric + act_bonus + len(next_log) * 0.15
                 else:
-                    prio = len(next_log) - matched_metric * 2.5
+                    prio = len(next_log) * 0.6 + act_bonus - matched_metric * 2.5
                 heapq.heappush(st.heap, (prio, st.order, next_log, next_labels))
         finally:
             sess.close()

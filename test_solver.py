@@ -208,10 +208,56 @@ class TestOCGCoreSolver(unittest.TestCase):
             max_routes=5, max_nodes=100, auto_bridge=False, md_banlist=False,
         ))
         self.assertEqual(res["mode"], "max_endboard")
-        self.assertGreaterEqual(len(res["routes"]), 2)
-        # Link-4 boss with disruption & 3300 ATK must rank #1
+        # Trivial 1-card Normal Summon slap is filtered out once an Extra Deck route exists
+        self.assertEqual(len(res["routes"]), 1)
         self.assertEqual(res["routes"][0]["final_field"][0]["code"], 93672138)
-        self.assertGreater(res["routes"][0]["score"], res["routes"][1]["score"])
+        self.assertEqual(res["routes"][0]["extra_count"], 1)
+
+
+    def test_decode_extra_summon_prompts(self):
+        import struct
+        from ocg_bridge import CardDB, CardMeta, decode_select_unselect_card, decode_select_sum
+        db = CardDB.__new__(CardDB)
+        db.cards = {
+            36326160: CardMeta(code=36326160, name="直播☆雙子 姬絲基勒", desc="", ctype=0x21, level=2),
+            73810864: CardMeta(code=73810864, name="直播☆雙子 璃拉", desc="", ctype=0x21, level=2),
+        }
+        # MSG_SELECT_UNSELECT_CARD: player=0, finishable=1, cancelable=1, min=1, max=2, select_cnt=2
+        buf = bytearray([0, 1, 1, 1, 2, 2])
+        buf += struct.pack("<IBBBB", 36326160, 0, 4, 0, 0)
+        buf += struct.pack("<IBBBB", 73810864, 0, 4, 1, 0)
+        buf += bytes([0])  # unselect_cnt=0
+        dec = decode_select_unselect_card(bytes(buf), db)
+        self.assertEqual(len(dec.options), 3)
+        self.assertEqual(dec.options[0]["resp"], -1)
+        self.assertEqual(dec.options[1]["resp"], bytes([1, 0]))
+        self.assertEqual(dec.options[2]["resp"], bytes([1, 1]))
+
+        # MSG_SELECT_SUM: mode=0 (exact), player=0, acc=4, min=2, max=2, must=0, sel=2 (lv2 + lv2)
+        sbuf = bytearray([0, 0]) + struct.pack("<I", 4) + bytearray([2, 2, 0, 2])
+        sbuf += struct.pack("<IBBBI", 36326160, 0, 4, 0, 2)
+        sbuf += struct.pack("<IBBBI", 73810864, 0, 4, 1, 2)
+        sdec = decode_select_sum(bytes(sbuf), db)
+        self.assertEqual(len(sdec.options), 1)
+        self.assertEqual(sdec.options[0]["resp"], bytes([2, 0, 1]))
+
+
+    def test_skip_notification_messages(self):
+        import struct
+        from ocg_bridge import _skip_notification_msg, MSG_SELECT_CHAIN
+        buf = bytearray()
+        buf += bytes([60]) + bytes(8)   # MSG_SUMMONING (9 bytes)
+        buf += bytes([61])              # MSG_SUMMONED (1 byte)
+        buf += bytes([50]) + bytes(16)  # MSG_MOVE (17 bytes)
+        buf += bytes([2]) + bytes(6)    # MSG_HINT (7 bytes)
+        chain_offset = len(buf)
+        buf += bytes([MSG_SELECT_CHAIN, 0, 0, 0])
+        pos = 0
+        while pos < len(buf) and buf[pos] != MSG_SELECT_CHAIN:
+            step = _skip_notification_msg(bytes(buf), pos)
+            self.assertIsNotNone(step)
+            pos += step
+        self.assertEqual(pos, chain_offset)
 
 if __name__ == "__main__":
     unittest.main()

@@ -548,6 +548,96 @@ def decode_select_sum(buf: bytes, card_db: CardDB) -> DecisionPoint:
     return DecisionPoint(msg_type=MSG_SELECT_SUM, player=player, options=options, raw=buf)
 
 
+
+
+def _skip_notification_msg(raw: bytes, pos: int) -> Optional[int]:
+    """
+    Returns the byte length of a non-decision ygopro-core notification message at raw[pos],
+    or None if unknown/truncated. Allows step_until_decision() to walk multi-message buffers
+    and reach trailing MSG_SELECT_* prompts (e.g. MSG_SUMMONING + MSG_SUMMONED + MSG_SELECT_CHAIN).
+    """
+    mlen = len(raw)
+    if pos >= mlen:
+        return None
+    m = raw[pos]
+    rem = mlen - pos
+    # Fixed-size notification messages (Fluorohydride/ygopro-core wire sizes)
+    fixed = {
+        1: 1,    # MSG_RETRY
+        2: 7,    # MSG_HINT (type u8, player u8, data u32)
+        3: 1,    # MSG_WAITING
+        5: 3,    # MSG_WIN
+        32: 2,   # MSG_SHUFFLE_DECK
+        34: 2,   # MSG_REFRESH_DECK
+        35: 2,   # MSG_SWAP_GRAVE_DECK
+        37: 1,   # MSG_REVERSE_DECK
+        38: 7,   # MSG_DECK_TOP
+        40: 2,   # MSG_NEW_TURN
+        41: 3,   # MSG_NEW_PHASE
+        50: 17,  # MSG_MOVE
+        53: 10,  # MSG_POS_CHANGE
+        54: 9,   # MSG_SET
+        55: 17,  # MSG_SWAP
+        56: 5,   # MSG_FIELD_DISABLED
+        60: 9,   # MSG_SUMMONING
+        61: 1,   # MSG_SUMMONED
+        62: 9,   # MSG_SPSUMMONING
+        63: 1,   # MSG_SPSUMMONED
+        64: 9,   # MSG_FLIPSUMMONING
+        65: 1,   # MSG_FLIPSUMMONED
+        70: 17,  # MSG_CHAINING
+        71: 2,   # MSG_CHAINED
+        72: 2,   # MSG_CHAIN_SOLVING
+        73: 2,   # MSG_CHAIN_SOLVED
+        74: 1,   # MSG_CHAIN_END
+        75: 2,   # MSG_CHAIN_NEGATED
+        76: 2,   # MSG_CHAIN_DISABLED
+        91: 6,   # MSG_DAMAGE
+        92: 6,   # MSG_RECOVER
+        93: 9,   # MSG_EQUIP
+        94: 6,   # MSG_LPUPDATE
+        95: 5,   # MSG_UNEQUIP
+        96: 9,   # MSG_CARD_TARGET
+        97: 9,   # MSG_CANCEL_TARGET
+        100: 6,  # MSG_PAY_LPCOST
+        101: 8,  # MSG_ADD_COUNTER
+        102: 8,  # MSG_REMOVE_COUNTER
+        110: 9,  # MSG_ATTACK
+        111: 18, # MSG_BATTLE
+        112: 1,  # MSG_ATTACK_DISABLED
+        113: 1,  # MSG_DAMAGE_STEP_START
+        114: 1,  # MSG_DAMAGE_STEP_END
+        120: 5,  # MSG_MISSED_EFFECT
+        160: 10, # MSG_CARD_HINT
+        165: 7,  # MSG_PLAYER_HINT
+    }
+    if m in fixed:
+        sz = fixed[m]
+        return sz if sz <= rem else None
+    # Variable-size notification messages
+    if m in (30, 31, 42) and rem >= 3:  # MSG_CONFIRM_EXTRATOP / MSG_CONFIRM_CARDS / MSG_CONFIRM_DECKTOP
+        cnt = raw[pos + 2]
+        sz = 3 + 7 * cnt
+        return sz if sz <= rem else None
+    if m in (33, 39, 80, 81, 90) and rem >= 3:  # MSG_SHUFFLE_HAND / EXTRA / CARD_SELECTED / RANDOM_SELECTED / DRAW
+        cnt = raw[pos + 2]
+        sz = 3 + 4 * cnt
+        return sz if sz <= rem else None
+    if m == 36 and rem >= 3:  # MSG_SHUFFLE_SET_CARD
+        cnt = raw[pos + 2]
+        sz = 3 + 8 * cnt
+        return sz if sz <= rem else None
+    if m == 83 and rem >= 2:  # MSG_BECOME_TARGET
+        cnt = raw[pos + 1]
+        sz = 2 + 4 * cnt
+        return sz if sz <= rem else None
+    if m in (130, 131) and rem >= 3:  # MSG_TOSS_COIN / MSG_TOSS_DICE
+        cnt = raw[pos + 2]
+        sz = 3 + cnt
+        return sz if sz <= rem else None
+    return None
+
+
 class OCGCoreRuntime:
     """Loads libocgcore (.so/.dylib/.dll) and manages Lua script & card_data callbacks."""
     def __init__(self, base_dir: str):
@@ -774,8 +864,12 @@ class DuelSession:
         return codes
 
     def snapshot(self) -> Dict[str, List[int]]:
+        mzone = self.query_zone_codes(LOCATION_MZONE)
+        szone = self.query_zone_codes(LOCATION_SZONE)
         return {
-            "field": self.query_zone_codes(LOCATION_MZONE) + self.query_zone_codes(LOCATION_SZONE),
+            "field": mzone + szone,
+            "mzone": mzone,
+            "szone": szone,
             "hand": self.query_zone_codes(LOCATION_HAND),
             "grave": self.query_zone_codes(LOCATION_GRAVE),
             "banish": self.query_zone_codes(LOCATION_REMOVED),
@@ -797,12 +891,6 @@ class DuelSession:
             while pos < mlen:
                 mtype = raw[pos]
                 payload = raw[pos + 1:]
-                if mtype == MSG_HINT and pos + 7 <= mlen:
-                    pos += 7
-                    continue
-                if mtype == MSG_WAITING:
-                    pos += 1
-                    continue
                 if mtype == MSG_SELECT_IDLECMD:
                     last_decision = decode_idle_cmd(payload, self.rt.card_db)
                     break
@@ -832,6 +920,10 @@ class DuelSession:
                     break
                 if mtype == MSG_WIN:
                     return None
+                skip = _skip_notification_msg(raw, pos)
+                if skip and skip > 0:
+                    pos += skip
+                    continue
                 break
             if last_decision is None and (res & 0x10000):
                 # Fallback for any rare unhandled waiting prompt so the duel does not stall
