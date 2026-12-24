@@ -224,7 +224,20 @@ def generate_graph_packages(
                 if len(tok) >= 3:
                     quoted_terms.add(tok.lower())
 
-    # Expand setcodes with any card whose name matches a quoted archetype term
+    # 1. Direct setcode cards ALWAYS come first so core archetype starters/extenders (e.g. Live☆Twin Lil-la) are guaranteed in Deck!
+    for sc in setcodes:
+        for cid in graph.by_setcode.get(sc, []):
+            m = card_db.get(cid)
+            if not m or (banlist and not banlist.is_legal(cid)):
+                continue
+            if m.is_extra:
+                if cid not in arch_e:
+                    arch_e.append(cid)
+            elif m.ctype & 0x3:
+                if cid not in arch_m:
+                    arch_m.append(cid)
+
+    # 2. Cross-referenced archetype cards (e.g. Evil★Twin Links referenced by Live☆Twin) come second
     if quoted_terms:
         for cid, cm in card_db.cards.items():
             if banlist and not banlist.is_legal(cid):
@@ -237,18 +250,6 @@ def generate_graph_packages(
                 elif cm.ctype & 0x3:
                     if cid not in arch_m:
                         arch_m.append(cid)
-
-    for sc in setcodes:
-        for cid in graph.by_setcode.get(sc, []):
-            m = card_db.get(cid)
-            if not m or (banlist and not banlist.is_legal(cid)):
-                continue
-            if m.is_extra:
-                if cid not in arch_e:
-                    arch_e.append(cid)
-            elif m.ctype & 0x3:
-                if cid not in arch_m:
-                    arch_m.append(cid)
 
     packages: List[CandidatePackage] = []
 
@@ -272,7 +273,7 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:10] + MD_FIENDSMITH_MAIN + MD_SPRIGHT_MAIN,
+        cand_main=arch_m[:16] + MD_FIENDSMITH_MAIN + MD_SPRIGHT_MAIN,
         cand_extra=arch_e[:6] + MD_FIENDSMITH_EXTRA + MD_RANK2_LINK_EXTRA[:5] + MD_LINK1_BRIDGES[:2],
         rationale="同時串聯本家、刻魔與衛星閃靈三大引擎，追求多隻額外大怪最大終場。",
     ))
@@ -285,7 +286,7 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:14],
+        cand_main=arch_m[:20],
         cand_extra=arch_e[:10] + MD_LINK1_BRIDGES[:2] + rank_extra[:3] + race_extra[:3],
         rationale="以本家跨字段完整主／額外搭配同星數超量與同種族額外。",
     ))
@@ -298,7 +299,7 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:8] + MD_FIENDSMITH_MAIN,
+        cand_main=arch_m[:12] + MD_FIENDSMITH_MAIN,
         cand_extra=MD_FIENDSMITH_EXTRA + arch_e[:5] + MD_RANK2_LINK_EXTRA[:5],
         rationale="任意 2 怪進閉鎖天之月轉刻魔軸，產出震怒之日／落淚之日／I:P／S:P。",
     ))
@@ -311,7 +312,7 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:8] + MD_SPRIGHT_MAIN,
+        cand_main=arch_m[:12] + MD_SPRIGHT_MAIN,
         cand_extra=[54498517] + arch_e[:6] + MD_RANK2_LINK_EXTRA + rank_extra[:3],
         rationale="以巨大噴流衛星閃靈與閃靈本家補點連續特召並堆疊多隻額外。",
     ))

@@ -24,7 +24,7 @@ from ocg_bridge import CardDB, OCGCoreRuntime
 _GRAPH_CACHE: Dict[int, EffectGraphIndex] = {}
 
 import re
-SELF_NEGATE_RE = re.compile(r"(?:效果無效|効果は無効|effects? (?:are|is) negated|無效化(?:並|且)?特殊召喚)", re.IGNORECASE)
+SELF_NEGATE_RE = re.compile(r"(?:效果無效|効果は無効|effects? (?:are|is) negated|無效化(?:並|且)?特殊召喚|不會被[^。\n]{0,12}破壞|破壊されない|cannot be destroyed)", re.IGNORECASE)
 REAL_NEGATE_KEYWORDS = ("發動無效", "発動を無効", "negate the activation", "效果無效並破壞", "効果を無効にし破壊", "negate the effect", "negate that effect", "對手.*無效", "相手.*無効")
 FLOODGATE_KEYWORDS = ("不能特殊召喚", "特殊召喚できない", "不能發動", "発動できない", "cannot activate", "cannot special summon")
 QUICK_KEYWORDS = ("對手回合", "相手ターン", "雙方回合", "お互いのターン", "quick effect", "誘發即時", "フリーチェーン")
