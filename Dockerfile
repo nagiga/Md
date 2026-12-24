@@ -22,7 +22,9 @@ RUN mkdir -p vendor data/i18n bin \
     && (cp /tmp/ygodb/locales/ja-JP/cards.cdb data/i18n/ja.cdb || true) \
     && (cp /tmp/ygodb/locales/zh-TW/cards.cdb data/i18n/zh_tw.cdb || true) \
     && (cp /tmp/ygodb/locales/zh-CN/cards.cdb data/i18n/zh_cn.cdb || true) \
-    && rm -rf /tmp/ygodb data/CardScripts/.git data/BabelCDB/.git
+    && (git clone --depth 1 https://github.com/ProjectIgnis/LFLists.git data/LFLists || true) \
+    && (curl -fsSL "https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist=md" -o data/md_banlist.json || true) \
+    && rm -rf /tmp/ygodb data/CardScripts/.git data/BabelCDB/.git data/LFLists/.git
 
 FROM python:3.12-slim-bookworm
 
@@ -36,7 +38,7 @@ RUN pip install --no-cache-dir opencc-python-reimplemented
 
 COPY --from=builder /src/bin ./bin
 COPY --from=builder /src/data ./data
-COPY ocg_bridge.py solver.py server.py index.html ./
+COPY ocg_bridge.py md_banlist.py discovery.py solver.py server.py index.html ./
 
 EXPOSE 8765
 

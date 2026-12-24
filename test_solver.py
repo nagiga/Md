@@ -137,5 +137,26 @@ class TestOCGCoreSolver(unittest.TestCase):
             hits = db.search(q)
             self.assertTrue(any(h["code"] == 10000020 for h in hits), f"query failed: {q}")
 
+    def test_md_banlist_and_effect_graph(self):
+        from pathlib import Path
+        from md_banlist import MDBanlist
+        from discovery import EffectGraphIndex, generate_graph_packages
+        db = FakeCardDB()
+        db.cards[36326160].setcode = 0x152
+        db.cards[36326160].level = 2
+        db.cards[36326160].ctype = 0x21
+        db.cards[73810864].setcode = 0x152
+        db.cards[73810864].ctype = 0x21
+        db.cards[10000020] = CardMeta(10000020, "奧西里斯之天空龍", "", ctype=0x21, level=10)
+        db.cards[27552504] = CardMeta(27552504, "永遠的淑女 貝阿特麗切", "send 1 card from your Deck to the GY", ctype=0x800021, level=6)
+        bl = MDBanlist(Path("/nonexistent"))
+        self.assertFalse(bl.is_legal(27552504))  # Beatrice must be MD-banned
+        graph = EffectGraphIndex(db)
+        pkgs = generate_graph_packages(db, graph, bl, [36326160, 10000020], [], [36326160], [], [10000020])
+        self.assertGreaterEqual(len(pkgs), 2)
+        for p in pkgs:
+            self.assertNotIn(27552504, p.extra_deck)  # Never inject MD-banned Beatrice
+        self.assertTrue(any(59094601 in p.main_deck and 6351147 in p.main_deck for p in pkgs))
+
 if __name__ == "__main__":
     unittest.main()

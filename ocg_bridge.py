@@ -15,6 +15,7 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from md_banlist import MDBanlist
 
 # --- Standard ocgcore Location & Position constants ---
 LOCATION_DECK    = 0x01
@@ -443,6 +444,7 @@ class OCGCoreRuntime:
         self.cdb_paths = self._find_cdbs()
         self.card_db = CardDB(self.cdb_paths)
         self.card_db.load_i18n_dir(self.base_dir / "data" / "i18n")
+        self.banlist = MDBanlist(self.base_dir)
         self.lib: Optional[ctypes.CDLL] = None
         self._script_buffers: List[ctypes.Array] = []
         self._cb_refs: List[Any] = []
@@ -484,6 +486,7 @@ class OCGCoreRuntime:
             "cdb_count": len(self.cdb_paths),
             "card_count": len(self.card_db.cards),
             "script_dirs": [str(p) for p in self.script_dirs],
+            "banlist": self.banlist.summary(),
         }
 
     def _init_lib(self, path: str) -> None:

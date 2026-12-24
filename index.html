@@ -113,9 +113,25 @@
       </select>
     </div>
     <label class="row" style="font-size:13px;cursor:pointer">
-      <input id="autoBridge" type="checkbox" checked style="width:16px;height:16px;margin:0">
-      <span>自動補齊中間展開卡（依本家字段＋泛用橋梁）</span>
+      <input id="mdBanlist" type="checkbox" checked style="width:16px;height:16px;margin:0">
+      <span>嚴格套用 Master Duel 禁卡表（自動排除 MD 禁卡）</span>
     </label>
+    <label class="row" style="font-size:13px;cursor:pointer">
+      <input id="autoBridge" type="checkbox" checked style="width:16px;height:16px;margin:0">
+      <span>全卡池效果圖譜自動發掘（多方案自動補牌）</span>
+    </label>
+    <details style="background:#0d1623;border:1px solid #28405a;border-radius:10px;padding:8px 10px">
+      <summary style="cursor:pointer;font-size:13px;color:var(--a)">AI 輔助發想（選填 Gemini / OpenAI API Key）</summary>
+      <div class="row" style="margin-top:8px">
+        <select id="aiProvider" class="grow" aria-label="AI 供應商">
+          <option value="">關閉（僅用效果圖譜）</option>
+          <option value="gemini">Google Gemini API</option>
+          <option value="openai">OpenAI API</option>
+        </select>
+        <input id="aiModel" class="grow" placeholder="模型（留空用預設）">
+      </div>
+      <input id="aiKey" type="password" style="width:100%;margin-top:6px" placeholder="貼上 API Key（僅存於本機瀏覽器，不存伺服器）">
+    </details>
     <div class="row">
       <select id="exactMode" class="grow" aria-label="終場比對">
         <option value="0">至少包含目標</option>
@@ -172,7 +188,8 @@ async function checkStatus(){
     const b = $('coreBadge');
     if (r.ready){
       b.className = 'badge';
-      b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡';
+      const bl = r.banlist ? ' · MD 禁卡排除 ' + r.banlist.forbidden_count + ' 張' : '';
+      b.textContent = 'ocgcore 就緒 · ' + r.card_count.toLocaleString() + ' 張卡' + bl;
       loadPool('');
     } else {
       b.className = 'badge warn';
@@ -421,13 +438,14 @@ function renderRoutes(){
     '<button class="' + (i === selectedRoute ? 'on' : '') + '" onclick="pickRoute(' + i + ')">路線 ' + (i + 1) + '（' + r.steps.length + ' 步）</button>'
   ).join('');
   const cur = foundRoutes[selectedRoute];
+  const pkgBadge = cur.package_name ? '<div class="banner" style="margin-bottom:6px"><b>' + esc(cur.package_name) + '</b>' + (cur.rationale ? '<br><small>' + esc(cur.rationale) + '</small>' : '') + '</div>' : '';
   const boardHtml = cur.final_field.map(x =>
     '<div class="board-card" onclick="zoomCard(' + x.code + ')">'
     + '<img loading="lazy" src="' + imgSmall(x.code) + '" onerror="this.onerror=null;this.src=FALLBACK_SVG" alt="">'
     + '<span>' + esc(x.name) + '</span></div>'
   ).join('');
   $('routeView').innerHTML =
-    '<div style="padding:8px 0"><b>終場陣容：</b><div class="board-row">' + boardHtml + '</div>'
+    pkgBadge + '<div style="padding:8px 0"><b>終場陣容：</b><div class="board-row">' + boardHtml + '</div>'
     + '<small>剩餘手牌：' + (cur.final_hand.map(x => esc(x.name)).join('、') || '無') + ' ｜ 墓地：' + (cur.final_grave.map(x => esc(x.name)).join('、') || '無') + '</small></div>'
     + cur.steps.map((s, idx) => '<div class="step"><i>' + (idx + 1) + '</i><div>' + esc(s) + '</div></div>').join('');
 }
@@ -451,14 +469,18 @@ $('startBtn').onclick = async () => {
       exact: $('exactMode').value === '1',
       max_routes: +$('maxRoutes').value,
       max_nodes: +$('maxNodes').value,
-      auto_bridge: $('autoBridge').checked
+      md_banlist: $('mdBanlist').checked,
+      auto_bridge: $('autoBridge').checked,
+      ai_provider: $('aiProvider').value,
+      ai_api_key: $('aiKey').value.trim(),
+      ai_model: $('aiModel').value.trim()
     })
   }).then(x => x.json());
   currentJob = res.job_id;
   clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
     const st = await fetch('/api/search/' + currentJob).then(x => x.json());
-    $('progText').textContent = (st.done ? '搜尋完成：' : '搜尋中… ') + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
+    $('progText').textContent = (st.done ? '搜尋完成：' : (st.stage ? st.stage + ' · ' : '搜尋中… ')) + '已展開 ' + (st.nodes || 0).toLocaleString() + ' 狀態 · 找到 ' + (st.routes?.length || st.routes_found || 0) + ' 條路線' + (st.ms ? ' · ' + (st.ms / 1000).toFixed(1) + 's' : '');
     if (st.auto_added){ renderAutoAdded(st.auto_added); }
     if (st.routes && st.routes.length){ foundRoutes = st.routes; renderRoutes(); }
     if (st.done){
@@ -483,6 +505,8 @@ $('copyBtn').onclick = () => {
   $('progText').textContent = '已複製目前路線步驟。';
 };
 
+try{ $('aiProvider').value = localStorage.getItem('md_ai_prov') || ''; $('aiKey').value = localStorage.getItem('md_ai_key') || ''; $('aiModel').value = localStorage.getItem('md_ai_model') || ''; }catch(e){}
+['aiProvider','aiKey','aiModel'].forEach(id => $(id).addEventListener('change', () => { try{ localStorage.setItem('md_ai_prov', $('aiProvider').value); localStorage.setItem('md_ai_key', $('aiKey').value); localStorage.setItem('md_ai_model', $('aiModel').value); }catch(e){} }));
 checkStatus();
 renderBoxes();
 </script>
