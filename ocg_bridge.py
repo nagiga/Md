@@ -663,9 +663,13 @@ def _skip_notification_msg(raw: bytes, pos: int) -> Optional[int]:
         sz = fixed[m]
         return sz if sz <= rem else None
     # Variable-size notification messages
-    if m in (30, 31, 42) and rem >= 3:  # MSG_CONFIRM_EXTRATOP / MSG_CONFIRM_CARDS / MSG_CONFIRM_DECKTOP
+    if m in (30, 42) and rem >= 3:  # MSG_CONFIRM_DECKTOP / MSG_CONFIRM_EXTRATOP
         cnt = raw[pos + 2]
         sz = 3 + 7 * cnt
+        return sz if sz <= rem else None
+    if m == 31 and rem >= 4:  # MSG_CONFIRM_CARDS (player u8, skip_panel u8, count u8, 7B*cnt)
+        cnt = raw[pos + 3]
+        sz = 4 + 7 * cnt
         return sz if sz <= rem else None
     if m in (33, 39, 80, 81, 90) and rem >= 3:  # MSG_SHUFFLE_HAND / EXTRA / CARD_SELECTED / RANDOM_SELECTED / DRAW
         cnt = raw[pos + 2]

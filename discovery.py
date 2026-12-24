@@ -99,16 +99,40 @@ class EffectGraphIndex:
 
 # Curated MD-legal bridge seeds (always classified by card_db.is_extra & checked against MDBanlist!)
 MD_FIENDSMITH_MAIN = [60764609, 98567237, 28803166, 97651498]  # 刻魔鍛冶師, 刻魔的詠聖, 紅淚之魔 落淚之日, 魔轟神路里
-MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168, 82135803]  # 閉鎖天之月, 鎮魂棺, 大聖棺, 落淚之日(融合), 震怒之日(融合)
+MD_FIENDSMITH_EXTRA = [71818935, 2463794, 49867899, 46640168, 82135803, 79559912, 4731783]  # 閉鎖天之月, 鎮魂棺, 大聖棺, 落淚之日, 震怒之日, DDD怒濤大王凱撒, 無光之影阿-寶·阿·庫
 MD_GRAVE_ROLLBACK_MAIN = [6351147, 81439173, 35726888, 83764718]
 MD_SKY_GOD_MAIN = [59094601]
 MD_SPRIGHT_MAIN = [76145933, 13533678, 75922381, 2311090, 15443125]  # 衛星閃靈·藍靈, 噴流靈, 紅靈, 胡蘿蔔靈, 起動
 MD_LINK1_BRIDGES = [60303245, 34755994, 41999284, 94259633]  # 獨角兔, 聖魔之少女阿耳忒彌斯, 連接栗子球, 納祭之魔阿尼瑪
 MD_RANK2_LINK_EXTRA = [54498517, 27381364, 72329844, 65741786, 29301450, 24269961, 86066372, 98127546]
-MD_SELENE_MAIN = [72270339, 983995, 75014062, 14824019]  # 黑魔女, 召喚僧, 魔導書庫, 魔導書士
+MD_SELENE_MAIN = [72270339, 423585, 75014062, 14824019]  # 黑魔女, 召喚僧, 魔導書庫, 魔導書士
 MD_SELENE_EXTRA = [34755994, 45819647, 86066372, 9839945, 73309655, 65741786, 29301450]  # 阿耳忒彌斯, 神聖魔皇后塞勒涅, 訪問碼語者, 靈使Link-2, I:P, S:P
 MD_UNCHAINED_MAIN = [67680512, 29477860, 8728498]  # 破械神 沙巴拉, 雙極, 唱導
-MD_UNCHAINED_EXTRA = [24269961, 65741786, 29301450, 98127546, 86066372]  # 破械神王閻摩, I:P, S:P, 冥神, 訪問碼語者  # 巨大噴流, 杜加雷斯, I:P, S:P, 破械神王閻摩, 訪問碼語者, 冥神
+MD_UNCHAINED_EXTRA = [24269961, 67680512, 29479265, 79559912, 4731783, 65741786, 29301450, 98127546]  # 破械神王閻摩, 破械神羅寂剎, 破械雙王神, DDD怒濤大王凱撒, 阿-寶·阿·庫, I:P, S:P, 冥神
+
+# Dedicated MD-legal Archetype Bridge Seeds (v3.3)
+MD_GMX_DINO_MAIN = [20049870, 29927283, 2618725, 39706423, 56034579, 83528184, 18795635, 38984832, 74378580, 1463589, 44335251, 38572779, 36042004, 98022050, 47325505, 38179121, 18940556]
+MD_GMX_DINO_EXTRA = [1595137, 56311997, 82706696, 75191028, 42752141, 74294676, 35103106, 65741786, 29301450, 98127546]
+
+MD_LABRYNTH_MAIN = [1225009, 2347656, 81497285, 5380979, 92714517, 2511, 74018812, 37629703]
+MD_LABRYNTH_EXTRA = [71607202, 22850702, 24269961, 67680512, 29479265, 93039339, 4731783, 65741786, 29301450]
+
+MD_BRANDED_MAIN = [68468459, 62962630, 44362883, 36637374, 95515789, 45883110, 32731036, 60242223]
+MD_BRANDED_EXTRA = [44146295, 70534340, 87746184, 38811586, 24915933, 51409648, 41373230, 11321089, 70369116, 65741786, 29301450]
+
+MD_MEGALITH_ROCK_MAIN = [63056220, 90444325, 8805651, 78990927, 69003792, 84504242, 29876299, 44293356, 92919429, 94689206]
+MD_MEGALITH_ROCK_EXTRA = [32530043, 79606837, 80532587, 73898890, 84815190, 9464441, 73079836, 85692042, 65741786, 29301450, 98127546]
+
+MD_MIMIGHOUL_RANK1_MAIN = [11677278, 13204145, 19338434, 23920796, 81522098, 55537983, 86809440, 43066927, 50415441, 80551022, 59293853]
+MD_MIMIGHOUL_RANK1_EXTRA = [16955631, 42940335, 8491961, 65305468, 26973555, 33909817, 41999284, 94259633, 65741786, 29301450]
+
+MD_WHITE_FOREST_MAIN = [25592142, 61980241, 38648860, 98385955, 24779554, 99289828, 66328392, 94845588, 72270339, 80845034, 24878656, 65504487, 69925461]
+MD_WHITE_FOREST_EXTRA = [77313225, 41924516, 14307929, 73391962, 46396218, 84815190, 22850702, 42566602, 50091196, 63436931, 65741786, 29301450]
+
+MD_GOD_HORUS_MAIN = [84941194, 16528181, 47330808, 11335209, 15771991, 78665705, 41044418, 59094601, 5253985]
+MD_GOD_HORUS_EXTRA = [42166000, 73082255, 30741334, 74997493, 66011101, 65741786, 29301450]
+
+EGYPTIAN_GOD_IDS = {10000000, 10000001, 10000002, 10000010, 10000011, 10000012, 10000020, 10000021, 10000022, 15771991, 42166000}
 
 
 def _make_package(
@@ -262,6 +286,78 @@ def generate_graph_packages(
             if not banlist or banlist.is_legal(cid):
                 race_extra.append(cid)
 
+    # Detect specific user archetypes across hand, grave, goal, and base deck to prepend dedicated high-ceiling Extra Deck axes
+    all_seed_ids = set(seeds) | set(base_main) | set(base_extra)
+    all_seed_sc = set(setcodes)
+    for c in base_main + base_extra:
+        m = card_db.get(c)
+        if m:
+            all_seed_sc.update(_extract_setcodes(m.setcode))
+
+    if 0x1dd in all_seed_sc or bool(all_seed_ids & {29927283, 1595137}):
+        packages.append(_make_package(
+            name="專屬軸：GMX＋恐龍融合／進化帝連動軸",
+            strategy="axis_gmx_dino",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_GMX_DINO_MAIN + arch_m[:10] + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_GMX_DINO_EXTRA + MD_FIENDSMITH_EXTRA[:5],
+            rationale="以研究員塞蘭→新世龍丹串聯 GMX 融合、恐龍組件、進化帝超量與刻魔額外。",
+        ))
+    if 0x17e in all_seed_sc or 0x117e in all_seed_sc:
+        packages.append(_make_package(
+            name="專屬軸：白銀城＋破械／死亡主播／混沌雙翼惡魔軸",
+            strategy="axis_labrynth_fiend",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_LABRYNTH_MAIN + arch_m[:10] + MD_UNCHAINED_MAIN + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_LABRYNTH_EXTRA + MD_FIENDSMITH_EXTRA[:6],
+            rationale="結合白銀城惡魔本家、魔界特派員死亡主播、破械神王閻摩、混沌雙翼與刻魔額外。",
+        ))
+    if (0x15d in all_seed_sc or 0x164 in all_seed_sc or bool(all_seed_ids & {68468459, 95515789, 45883110})):
+        packages.append(_make_package(
+            name="專屬軸：烙印＋深淵之獸融合連動軸",
+            strategy="axis_branded_fusion",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_BRANDED_MAIN + arch_m[:12],
+            cand_extra=MD_BRANDED_EXTRA + arch_e[:6],
+            rationale="以烙印融合、赫之聖女、深淵之獸與捕食植物青鎖龍森蚺連續展開多隻融合大怪。",
+        ))
+    if 0x138 in all_seed_sc:
+        packages.append(_make_package(
+            name="專屬軸：巨石遺物＋御影志士／虹光宣告者儀式岩石軸",
+            strategy="axis_megalith_rock",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_MEGALITH_ROCK_MAIN + arch_m[:10] + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_MEGALITH_ROCK_EXTRA + MD_FIENDSMITH_EXTRA[:4],
+            rationale="以巨石遺物儀式連鎖搭御影志士、積木龍、虹光之宣告者、大儺主水與鮮花女男爵。",
+        ))
+    if 0x1b7 in all_seed_sc:
+        packages.append(_make_package(
+            name="專屬軸：迷擬寶箱鬼（寶箱）＋Rank 1 未來龍皇／刻魔軸",
+            strategy="axis_mimighoul_rank1",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_MIMIGHOUL_RANK1_MAIN + arch_m[:10] + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_MIMIGHOUL_RANK1_EXTRA + MD_FIENDSMITH_EXTRA[:5],
+            rationale="以迷擬寶箱鬼串聯巨怪、王座、LL 吟誦椋鳥、未來龍皇霍普與刻魔 Link 展開。",
+        ))
+    if (0x1b1 in all_seed_sc or 0x1bc in all_seed_sc or 24878656 in all_seed_ids):
+        packages.append(_make_package(
+            name="專屬軸：白森林＋聖徒＋玩具箱同步融合軸",
+            strategy="axis_white_forest_azamina",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_WHITE_FOREST_MAIN + arch_m[:10] + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_WHITE_FOREST_EXTRA + MD_FIENDSMITH_EXTRA[:3],
+            rationale="以白森林協調、聖徒融合、罪寶的欺騙與玩具箱組件串聯多段同步與三色康終場。",
+        ))
+    if bool(all_seed_ids & EGYPTIAN_GOD_IDS) or has_slifer:
+        packages.append(_make_package(
+            name="專屬軸：三幻神＋荷魯斯／真血公／神史萊姆軸",
+            strategy="axis_egyptian_god_horus",
+            card_db=card_db, banlist=banlist, base_main=base_main, base_extra=base_extra,
+            cand_main=MD_GOD_HORUS_MAIN + MD_GRAVE_ROLLBACK_MAIN + MD_FIENDSMITH_MAIN,
+            cand_extra=MD_GOD_HORUS_EXTRA + MD_FIENDSMITH_EXTRA[:5],
+            rationale="以荷魯斯王之棺零通召鋪場並疊真血公／指導王／鎖龍蛇，銜接三幻神或神史萊姆。",
+        ))
+
     # Axis 1: Full Archetype + Cross-Engine Hybrid (Archetype + Fiendsmith + Spright + Link-4 Bosses)
     packages.append(_make_package(
         name="軸 1：本家＋刻魔＋衛星閃靈全聯動軸",
@@ -270,8 +366,8 @@ def generate_graph_packages(
         banlist=banlist,
         base_main=base_main,
         base_extra=base_extra,
-        cand_main=arch_m[:16] + MD_FIENDSMITH_MAIN + MD_SPRIGHT_MAIN,
-        cand_extra=arch_e[:6] + MD_FIENDSMITH_EXTRA + MD_RANK2_LINK_EXTRA[:5] + MD_LINK1_BRIDGES[:2],
+        cand_main=arch_m[:14] + MD_FIENDSMITH_MAIN + MD_SPRIGHT_MAIN + MD_UNCHAINED_MAIN,
+        cand_extra=arch_e[:4] + MD_FIENDSMITH_EXTRA + [24269961, 54498517, 27381364, 65741786, 29301450],
         rationale="同時串聯本家、刻魔與衛星閃靈三大引擎，追求多隻額外大怪最大終場。",
     ))
 

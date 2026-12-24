@@ -313,13 +313,22 @@ def _run_package_slice(
                     st.closest_match = bscore
                     st.closest_snap = snap
                 if snap["field"] and action_log:
+                    used_extra_codes = {
+                        int(s["code"]) for s in (full_rich_labels or labels_log)
+                        if isinstance(s, dict) and s.get("code") and (cm := runtime.card_db.get(int(s["code"]))) and cm.is_extra
+                    }
+                    field_extra_cnt = sum(1 for c in snap["field"] if (m := runtime.card_db.get(c)) and m.is_extra)
+                    extra_used_cnt = max(len(used_extra_codes), field_extra_cnt)
+                    bscore_adj = round(bscore + min(extra_used_cnt, 15) * 2.0, 2)
+                    blabel_adj = blabel.replace(f"強度 {bscore:.1f}（", f"強度 {bscore_adj:.1f}（動用 {extra_used_cnt} 額外 · ")
                     route_obj = {
                         "package_name": pkg.name,
                         "strategy": pkg.strategy,
                         "rationale": pkg.rationale,
-                        "score": bscore,
-                        "score_label": blabel,
-                        "extra_count": sum(1 for c in snap["field"] if (m := runtime.card_db.get(c)) and m.is_extra),
+                        "score": bscore_adj,
+                        "score_label": blabel_adj,
+                        "extra_used": extra_used_cnt,
+                        "extra_count": field_extra_cnt,
                         "added_main": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_main],
                         "added_extra": [{"code": c, "name": runtime.card_db.name_of(c)} for c in pkg.added_extra],
                         "steps": step_texts,
